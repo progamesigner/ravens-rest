@@ -1,0 +1,9 @@
+{
+  "place": "right",
+  "size": 420,
+  "focusable": true,
+  "palette": [
+    { "title": "Raven's Rest", "command": "mod.open", "args": { "name": "ravens-rest" }, "words": "ravens hub agents dispatch" },
+    { "title": "Raven's Rest: dispatch task", "command": "ravens-rest.dispatch", "words": "ravens task assign" }
+  ]
+}
