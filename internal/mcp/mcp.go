@@ -67,13 +67,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "stream not supported", http.StatusMethodNotAllowed)
 		return
 	}
-	me, ok := h.authenticate(r)
-	if !ok {
+	unauthorized := func() {
 		if r.PathValue("token") != "" {
 			http.Error(w, `{"error":"invalid_token"}`, http.StatusUnauthorized)
 			return
 		}
 		h.OAuth.Challenge(w, r, r.Header.Get("Authorization") != "")
+	}
+	me, ok := h.authenticate(r)
+	if !ok {
+		unauthorized()
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
@@ -92,9 +95,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(http.StatusBadRequest, jsonrpc.Response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: jsonrpc.Errorf(jsonrpc.InvalidRequest, "batches are not supported", nil)})
 		return
 	}
-	var req jsonrpc.Request
-	if err := json.Unmarshal(body, &req); err != nil {
+	if !json.Valid(body) {
 		reply(http.StatusBadRequest, jsonrpc.Response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: jsonrpc.Errorf(jsonrpc.ParseError, "parse error", nil)})
+		return
+	}
+	var req jsonrpc.Request
+	if err := json.Unmarshal(body, &req); err != nil || !req.ValidEnvelope() {
+		reply(http.StatusBadRequest, jsonrpc.Response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: jsonrpc.Errorf(jsonrpc.InvalidRequest, "invalid request", nil)})
 		return
 	}
 	if slices.Contains(routed, req.Method) && r.Header.Get("Mcp-Name") != "" {
@@ -109,6 +116,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.ID) == 0 || string(req.ID) == "null" {
 		reply(http.StatusAccepted, nil) // a notification or a response
+		return
+	}
+	if err := h.Hub.WithLiveResident(me, func() error { return nil }); err != nil {
+		unauthorized()
 		return
 	}
 	result, rpcErr := h.call(r, me, req)
