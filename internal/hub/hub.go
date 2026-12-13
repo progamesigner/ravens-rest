@@ -467,6 +467,9 @@ func (h *Hub) RemoveResident(id string) error {
 		if _, err := h.residentLocked(id); err != nil {
 			return err
 		}
+		if err := h.store.RevokeResident(context.Background(), id); err != nil {
+			return err
+		}
 		return emit("resident.removed", Owner, Data{ID: id})
 	})
 }
