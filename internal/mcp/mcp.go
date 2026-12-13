@@ -228,11 +228,11 @@ func (h *Handler) call(r *http.Request, me hub.Resident, req jsonrpc.Request) (a
 		}
 		switch req.Method {
 		case "events/poll":
-			return complete(h.Events.Poll(me.ID, p))
+			return complete(h.Events.Poll(me.ID, p, me))
 		case "events/subscribe":
-			return complete(h.Events.Subscribe(r.Context(), me.ID, p))
+			return complete(h.Events.Subscribe(r.Context(), me.ID, p, me))
 		default:
-			return complete(h.Events.Unsubscribe(r.Context(), me.ID, p))
+			return complete(h.Events.Unsubscribe(r.Context(), me.ID, p, me))
 		}
 	}
 	return nil, jsonrpc.Errorf(jsonrpc.MethodNotFound, "method not found: "+req.Method, nil)
@@ -274,7 +274,10 @@ func (h *Handler) tool(me hub.Resident, name string, args json.RawMessage) (any,
 			limit = 50
 		}
 		limit = min(limit, 100)
-		items := h.Hub.Inbox(me.ID, after, limit)
+		items, unacked, err := h.Hub.InboxFor(me, after, limit)
+		if err != nil {
+			return nil, err
+		}
 		cursor := after
 		if len(items) > 0 {
 			cursor = items[len(items)-1].Seq
@@ -282,7 +285,7 @@ func (h *Handler) tool(me hub.Resident, name string, args json.RawMessage) (any,
 		if items == nil {
 			items = []hub.Item{}
 		}
-		return map[string]any{"items": items, "cursor": cursor, "unacked": h.Hub.Unacked(me.ID)}, nil
+		return map[string]any{"items": items, "cursor": cursor, "unacked": unacked}, nil
 	case "ack":
 		a, err := decode[struct {
 			Seqs []int64 `json:"seqs"`
@@ -290,41 +293,41 @@ func (h *Handler) tool(me hub.Resident, name string, args json.RawMessage) (any,
 		if err != nil {
 			return nil, err
 		}
-		n, err := h.Hub.Ack(me.ID, a.Seqs)
+		n, err := h.Hub.Ack(me.ID, a.Seqs, me)
 		return map[string]any{"acked": n}, err
 	case "task_update":
 		a, err := decode[hub.TaskUpdate](args)
 		if err != nil {
 			return nil, err
 		}
-		return h.Hub.UpdateTask(me.ID, a)
+		return h.Hub.UpdateTask(me.ID, a, me)
 	case "ask_owner":
 		a, err := decode[hub.AskInput](args)
 		if err != nil {
 			return nil, err
 		}
-		q, replayed, err := h.Hub.AskOwner(me.ID, a)
+		q, replayed, err := h.Hub.AskOwner(me.ID, a, me)
 		return withReplayed(q, replayed), err
 	case "request_approval":
 		a, err := decode[hub.ApprovalInput](args)
 		if err != nil {
 			return nil, err
 		}
-		ap, replayed, err := h.Hub.RequestApproval(me.ID, a)
+		ap, replayed, err := h.Hub.RequestApproval(me.ID, a, me)
 		return withReplayed(ap, replayed), err
 	case "post_notice":
 		a, err := decode[hub.NoticeInput](args)
 		if err != nil {
 			return nil, err
 		}
-		n, replayed, err := h.Hub.PostNotice(me.ID, a)
+		n, replayed, err := h.Hub.PostNotice(me.ID, a, me)
 		return withReplayed(n, replayed), err
 	case "message_owner":
 		a, err := decode[hub.MessageInput](args)
 		if err != nil {
 			return nil, err
 		}
-		m, replayed, err := h.Hub.MessageOwner(me.ID, a)
+		m, replayed, err := h.Hub.MessageOwner(me.ID, a, me)
 		return withReplayed(m, replayed), err
 	case "task_get":
 		a, err := decode[struct {
@@ -333,13 +336,17 @@ func (h *Handler) tool(me hub.Resident, name string, args json.RawMessage) (any,
 		if err != nil {
 			return nil, err
 		}
-		return h.Hub.TaskFor(me.ID, a.TaskID)
+		return h.Hub.TaskFor(me.ID, a.TaskID, me)
 	case "whoami":
+		tasks, unacked, err := h.Hub.StatusFor(me)
+		if err != nil {
+			return nil, err
+		}
 		open := []map[string]string{}
-		for _, t := range h.Hub.OpenTasks(me.ID) {
+		for _, t := range tasks {
 			open = append(open, map[string]string{"id": t.ID, "title": t.Title, "status": t.Status})
 		}
-		return map[string]any{"id": me.ID, "name": me.Name, "kind": me.Kind, "wake": me.Wake.Type, "unacked": h.Hub.Unacked(me.ID), "openTasks": open, "now": time.Now().UTC()}, nil
+		return map[string]any{"id": me.ID, "name": me.Name, "kind": me.Kind, "wake": me.Wake.Type, "unacked": unacked, "openTasks": open, "now": time.Now().UTC()}, nil
 	}
 	return nil, jsonrpc.Errorf(jsonrpc.InvalidParams, "unknown tool "+name, nil)
 }
