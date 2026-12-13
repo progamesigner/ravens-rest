@@ -141,7 +141,7 @@ func Occurrence(it hub.Item) map[string]any {
 	}
 }
 
-func (ev *Events) Poll(resident string, p Params) (map[string]any, error) {
+func (ev *Events) Poll(resident string, p Params, authenticated ...hub.Resident) (map[string]any, error) {
 	if err := checkName(p.Name); err != nil {
 		return nil, err
 	}
@@ -160,7 +160,16 @@ func (ev *Events) Poll(resident string, p Params) (map[string]any, error) {
 		limit = 50
 	}
 	limit = min(limit, 200)
-	items := ev.hub.Inbox(resident, after, limit+1)
+	var items []hub.Item
+	if len(authenticated) > 0 {
+		var err error
+		items, _, err = ev.hub.InboxFor(authenticated[0], after, limit+1)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		items = ev.hub.Inbox(resident, after, limit+1)
+	}
 	page := items[:min(limit, len(items))]
 	out := make([]map[string]any, 0, len(page))
 	cursor := max(after, watermark)
@@ -196,12 +205,18 @@ func (ev *Events) checkURL(ctx context.Context, raw string) error {
 }
 
 // Subscribe upserts a webhook subscription. A new callback URL must echo a challenge first.
-func (ev *Events) Subscribe(ctx context.Context, resident string, p Params) (map[string]any, error) {
+func (ev *Events) Subscribe(ctx context.Context, resident string, p Params, authenticated ...hub.Resident) (map[string]any, error) {
 	if err := checkName(p.Name); err != nil {
 		return nil, err
 	}
 	live, err := ev.hub.Resident(resident)
 	if err != nil {
+		return nil, err
+	}
+	if len(authenticated) > 0 {
+		live = authenticated[0]
+	}
+	if err := ev.hub.WithLiveResident(live, func() error { return nil }); err != nil {
 		return nil, err
 	}
 	d := p.Delivery
@@ -266,11 +281,20 @@ func (ev *Events) verify(ctx context.Context, s sub) error {
 	return jsonrpc.Errorf(jsonrpc.CallbackEndpoint, "callback verification failed", map[string]string{"reason": reason})
 }
 
-func (ev *Events) Unsubscribe(ctx context.Context, resident string, p Params) (map[string]any, error) {
+func (ev *Events) Unsubscribe(ctx context.Context, resident string, p Params, authenticated ...hub.Resident) (map[string]any, error) {
 	if err := checkName(p.Name); err != nil {
 		return nil, err
 	}
-	_, err := ev.db.ExecContext(ctx, `DELETE FROM event_subs WHERE resident = ? AND name = ? AND url = ?`, resident, p.Name, p.Delivery.URL)
+	remove := func() error {
+		_, err := ev.db.ExecContext(ctx, `DELETE FROM event_subs WHERE resident = ? AND name = ? AND url = ?`, resident, p.Name, p.Delivery.URL)
+		return err
+	}
+	var err error
+	if len(authenticated) > 0 {
+		err = ev.hub.WithLiveResident(authenticated[0], remove)
+	} else {
+		err = remove()
+	}
 	return map[string]any{}, err
 }
 

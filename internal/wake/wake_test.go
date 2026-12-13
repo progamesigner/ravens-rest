@@ -2,6 +2,7 @@ package wake
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -147,7 +148,7 @@ func TestValidateWebhookURL(t *testing.T) {
 
 func TestMalformedWebhookDelivery(t *testing.T) {
 	w := newWaker(t)
-	ok, detail, retry := w.deliver(hub.Resident{Wake: hub.Wake{Type: "webhook", URL: "http://["}}, "wake")
+	ok, detail, retry := w.deliver(hub.Resident{Wake: hub.Wake{Type: "webhook", URL: "http://["}}, "wake", 0)
 	if ok || retry || !strings.Contains(detail, "config") {
 		t.Fatalf("got %v, %q, %v", ok, detail, retry)
 	}
@@ -160,7 +161,7 @@ func TestWebhookRefusesPrivateAddress(t *testing.T) {
 	defer srv.Close()
 	w := newWaker(t)
 	for _, raw := range []string{srv.URL, strings.Replace(srv.URL, "http:", "https:", 1)} {
-		ok, detail, retry := w.deliver(hub.Resident{Wake: hub.Wake{Type: "webhook", URL: raw}}, "wake")
+		ok, detail, retry := w.deliver(hub.Resident{Wake: hub.Wake{Type: "webhook", URL: raw}}, "wake", 0)
 		if ok || retry || !strings.Contains(detail, "config") {
 			t.Errorf("%s: got %v, %q, %v", raw, ok, detail, retry)
 		}
@@ -181,7 +182,7 @@ func TestWebhookSigningFailureDoesNotSend(t *testing.T) {
 	}))
 	defer srv.Close()
 	w := newWaker(t, Options{AllowInsecure: true})
-	ok, detail, retry := w.deliver(hub.Resident{Wake: hub.Wake{Type: "webhook", URL: srv.URL, Secret: "whsec_!!!"}}, "wake")
+	ok, detail, retry := w.deliver(hub.Resident{Wake: hub.Wake{Type: "webhook", URL: srv.URL, Secret: "whsec_!!!"}}, "wake", 0)
 	if ok || retry || !strings.Contains(detail, "config") {
 		t.Fatalf("got %v, %q, %v", ok, detail, retry)
 	}
@@ -193,8 +194,100 @@ func TestWebhookAllowsPrivateAddressOnlyWhenInsecure(t *testing.T) {
 	}))
 	defer srv.Close()
 	w := newWaker(t, Options{AllowInsecure: true})
-	ok, detail, retry := w.deliver(hub.Resident{Wake: hub.Wake{Type: "webhook", URL: srv.URL}}, "wake")
+	ok, detail, retry := w.deliver(hub.Resident{Wake: hub.Wake{Type: "webhook", URL: srv.URL}}, "wake", 0)
 	if !ok || retry || detail != "HTTP 204" {
+		t.Fatalf("got %v, %q, %v", ok, detail, retry)
+	}
+}
+
+func TestTextRejectsReplacedResident(t *testing.T) {
+	w := newWaker(t, Options{Debounce: time.Hour})
+	r, _, err := w.hub.AddResident(hub.ResidentInput{ID: "app", Name: "old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.hub.RemoveResident(r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := w.hub.AddResident(hub.ResidentInput{ID: r.ID, Name: "replacement"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.hub.MessageResident(r.ID, "REPLACEMENT_PRIVATE_MESSAGE", ""); err != nil {
+		t.Fatal(err)
+	}
+	if text, count, err := Text(w.hub, r); !hub.IsCode(err, "not_found") || text != "" || count != 0 {
+		t.Fatalf("stale resident read replacement inbox: %q, %d, %v", text, count, err)
+	}
+}
+
+func TestWakeReplacementDuringDelivery(t *testing.T) {
+	w := newWaker(t, Options{Debounce: time.Hour, Retries: 1, Backoff: func(int) time.Duration { return 0 }})
+	r, _, err := w.hub.AddResident(hub.ResidentInput{ID: "app", Name: "old", Wake: &hub.Wake{Type: "command", Argv: []string{"old-destination"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.hub.MessageResident(r.ID, "original message", ""); err != nil {
+		t.Fatal(err)
+	}
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	calls := 0
+	w.opts.Run = func(_ context.Context, argv []string, text string) (int, string) {
+		calls++
+		if calls > 1 {
+			return 0, "unexpected retry"
+		}
+		if argv[0] != "old-destination" || !strings.Contains(text, "original message") {
+			t.Errorf("wrong delivery: %v %s", argv, text)
+		}
+		close(entered)
+		<-release
+		return 1, "failed"
+	}
+	go func() {
+		defer close(done)
+		w.fire(r.ID)
+	}()
+	<-entered
+	func() {
+		defer close(release)
+		if err := w.hub.RemoveResident(r.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := w.hub.AddResident(hub.ResidentInput{ID: r.ID, Name: "replacement"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.hub.MessageResident(r.ID, "REPLACEMENT_PRIVATE_MESSAGE", ""); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	<-done
+	replacement, err := w.hub.Resident(r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replacement.LastWake != nil || calls != 1 {
+		t.Fatalf("stale wake affected replacement: LastWake=%+v calls=%d", replacement.LastWake, calls)
+	}
+}
+
+func TestWebhookUsesSnapshotCount(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var payload struct {
+			Text    string `json:"text"`
+			Unacked int    `json:"unacked"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		if payload.Text != "snapshot text" || payload.Unacked != 3 {
+			t.Errorf("wrong snapshot: %+v", payload)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	w := newWaker(t, Options{AllowInsecure: true})
+	ok, detail, retry := w.deliver(hub.Resident{ID: "app", Wake: hub.Wake{Type: "webhook", URL: srv.URL}}, "snapshot text", 3)
+	if !ok || retry {
 		t.Fatalf("got %v, %q, %v", ok, detail, retry)
 	}
 }

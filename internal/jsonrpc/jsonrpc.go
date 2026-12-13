@@ -1,7 +1,10 @@
 // Package jsonrpc holds the JSON-RPC 2.0 envelope and error codes MCP uses.
 package jsonrpc
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+)
 
 const (
 	ParseError     = -32700
@@ -32,6 +35,26 @@ type Request struct {
 	ID      json.RawMessage `json:"id,omitempty"`
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+func (r Request) ValidEnvelope() bool {
+	if r.JSONRPC != "2.0" {
+		return false
+	}
+	if len(r.ID) == 0 {
+		return true
+	}
+	var id any
+	dec := json.NewDecoder(bytes.NewReader(r.ID))
+	dec.UseNumber()
+	if err := dec.Decode(&id); err != nil {
+		return false
+	}
+	switch id.(type) {
+	case nil, string, json.Number:
+		return true
+	}
+	return false
 }
 
 type Response struct {

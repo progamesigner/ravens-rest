@@ -282,6 +282,13 @@ func (h *Hub) Resident(id string) (Resident, error) {
 func (h *Hub) WithLiveResident(resident Resident, fn func() error) error {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
+	if err := h.liveResidentLocked(resident); err != nil {
+		return err
+	}
+	return fn()
+}
+
+func (h *Hub) liveResidentLocked(resident Resident) error {
 	r, err := h.residentLocked(resident.ID)
 	if err != nil {
 		return err
@@ -289,7 +296,20 @@ func (h *Hub) WithLiveResident(resident Resident, fn func() error) error {
 	if r.generation != resident.generation {
 		return fail("not_found", "resident %s was replaced", resident.ID)
 	}
-	return fn()
+	return nil
+}
+
+// Trusted callers omit authenticated; MCP supplies the resident captured at authentication.
+func (h *Hub) checkAuthenticatedLocked(actor string, authenticated []Resident) error {
+	for _, resident := range authenticated {
+		if resident.ID != actor {
+			return fail("forbidden", "resident does not match actor")
+		}
+		if err := h.liveResidentLocked(resident); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (h *Hub) Residents() []Resident {
@@ -316,17 +336,26 @@ func (h *Hub) Task(id string) (Task, error) {
 }
 
 // TaskFor returns a task the resident gave or was given.
-func (h *Hub) TaskFor(resident, id string) (Task, error) {
-	t, err := h.Task(id)
+func (h *Hub) TaskFor(resident, id string, authenticated ...Resident) (Task, error) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if err := h.checkAuthenticatedLocked(resident, authenticated); err != nil {
+		return Task{}, err
+	}
+	t, err := h.taskLocked(id)
 	if err != nil || !t.readableBy(resident) {
 		return Task{}, fail("not_found", "no task %s for you", id)
 	}
-	return t, nil
+	return *t, nil
 }
 
 func (h *Hub) OpenTasks(resident string) []Task {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
+	return h.openTasksLocked(resident)
+}
+
+func (h *Hub) openTasksLocked(resident string) []Task {
 	var out []Task
 	for _, t := range h.state.Tasks {
 		if t.To == resident && !Final(t.Status) {
@@ -341,6 +370,25 @@ func (h *Hub) Inbox(resident string, after int64, limit int) []Item {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.state.inbox(resident, after, limit)
+}
+
+// InboxFor reads a resident's inbox and unread count from the same authenticated snapshot.
+func (h *Hub) InboxFor(resident Resident, after int64, limit int) ([]Item, int, error) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if err := h.liveResidentLocked(resident); err != nil {
+		return nil, 0, err
+	}
+	return h.state.inbox(resident.ID, after, limit), h.state.unacked(resident.ID), nil
+}
+
+func (h *Hub) StatusFor(resident Resident) ([]Task, int, error) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if err := h.liveResidentLocked(resident); err != nil {
+		return nil, 0, err
+	}
+	return h.openTasksLocked(resident.ID), h.state.unacked(resident.ID), nil
 }
 
 func (h *Hub) Unacked(resident string) int {
@@ -664,9 +712,12 @@ func (h *Hub) DismissNotice(id string) error {
 // ---- resident commands; actor is the authenticated resident ----
 
 // Ack marks inbox items received and returns how many were new.
-func (h *Hub) Ack(actor string, seqs []int64) (int, error) {
+func (h *Hub) Ack(actor string, seqs []int64, authenticated ...Resident) (int, error) {
 	var n int
 	err := h.do(func(emit func(string, string, Data) error) error {
+		if err := h.checkAuthenticatedLocked(actor, authenticated); err != nil {
+			return err
+		}
 		mine := map[int64]bool{}
 		for _, i := range h.state.inboxes[actor] {
 			mine[h.state.events[i].Seq] = true
@@ -693,9 +744,12 @@ type TaskUpdate struct {
 	Result *string `json:"result"`
 }
 
-func (h *Hub) UpdateTask(actor string, in TaskUpdate) (Task, error) {
+func (h *Hub) UpdateTask(actor string, in TaskUpdate, authenticated ...Resident) (Task, error) {
 	var out Task
 	err := h.do(func(emit func(string, string, Data) error) error {
+		if err := h.checkAuthenticatedLocked(actor, authenticated); err != nil {
+			return err
+		}
 		t, err := h.taskLocked(in.TaskID)
 		if err != nil {
 			return err
@@ -761,10 +815,13 @@ type AskInput struct {
 	IdempotencyKey string   `json:"idempotencyKey"`
 }
 
-func (h *Hub) AskOwner(actor string, in AskInput) (Question, bool, error) {
+func (h *Hub) AskOwner(actor string, in AskInput, authenticated ...Resident) (Question, bool, error) {
 	var out Question
 	var replayed bool
 	err := h.do(func(emit func(string, string, Data) error) error {
+		if err := h.checkAuthenticatedLocked(actor, authenticated); err != nil {
+			return err
+		}
 		if id, ok := h.onceLocked(actor, "question.asked", in.IdempotencyKey); ok {
 			out, replayed = *h.state.Questions[id], true
 			return nil
@@ -802,10 +859,13 @@ type ApprovalInput struct {
 	IdempotencyKey string `json:"idempotencyKey"`
 }
 
-func (h *Hub) RequestApproval(actor string, in ApprovalInput) (Approval, bool, error) {
+func (h *Hub) RequestApproval(actor string, in ApprovalInput, authenticated ...Resident) (Approval, bool, error) {
 	var out Approval
 	var replayed bool
 	err := h.do(func(emit func(string, string, Data) error) error {
+		if err := h.checkAuthenticatedLocked(actor, authenticated); err != nil {
+			return err
+		}
 		if id, ok := h.onceLocked(actor, "approval.requested", in.IdempotencyKey); ok {
 			out, replayed = *h.state.Approvals[id], true
 			return nil
@@ -844,10 +904,13 @@ type NoticeInput struct {
 	IdempotencyKey string `json:"idempotencyKey"`
 }
 
-func (h *Hub) PostNotice(actor string, in NoticeInput) (Notice, bool, error) {
+func (h *Hub) PostNotice(actor string, in NoticeInput, authenticated ...Resident) (Notice, bool, error) {
 	var out Notice
 	var replayed bool
 	err := h.do(func(emit func(string, string, Data) error) error {
+		if err := h.checkAuthenticatedLocked(actor, authenticated); err != nil {
+			return err
+		}
 		if id, ok := h.onceLocked(actor, "notice.posted", in.IdempotencyKey); ok {
 			out, replayed = *h.state.Notices[id], true
 			return nil
@@ -879,10 +942,13 @@ type MessageInput struct {
 	IdempotencyKey string `json:"idempotencyKey"`
 }
 
-func (h *Hub) MessageOwner(actor string, in MessageInput) (Message, bool, error) {
+func (h *Hub) MessageOwner(actor string, in MessageInput, authenticated ...Resident) (Message, bool, error) {
 	var out Message
 	var replayed bool
 	err := h.do(func(emit func(string, string, Data) error) error {
+		if err := h.checkAuthenticatedLocked(actor, authenticated); err != nil {
+			return err
+		}
 		if id, ok := h.onceLocked(actor, "message.sent", in.IdempotencyKey); ok {
 			out, replayed = *h.state.Messages[id], true
 			return nil
@@ -905,11 +971,14 @@ func (h *Hub) MessageOwner(actor string, in MessageInput) (Message, bool, error)
 }
 
 // RecordWake logs a wake attempt so the owner can see whether residents are reachable.
-func (h *Hub) RecordWake(resident, adapter string, ok bool, detail string) {
+func (h *Hub) RecordWake(resident, adapter string, ok bool, detail string, authenticated ...Resident) {
 	if len(detail) > 300 {
 		detail = detail[:300]
 	}
 	err := h.do(func(emit func(string, string, Data) error) error {
+		if err := h.checkAuthenticatedLocked(resident, authenticated); err != nil {
+			return err
+		}
 		return emit("wake.attempted", "system", Data{Resident: resident, Adapter: adapter, OK: ok, Detail: detail})
 	})
 	if err != nil {
