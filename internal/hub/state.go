@@ -63,6 +63,10 @@ type Task struct {
 	ParentID  string    `json:"parentId,omitempty"`
 }
 
+func (t *Task) readableBy(resident string) bool {
+	return t != nil && (t.To == resident || t.From == resident)
+}
+
 type Question struct {
 	ID         string     `json:"id"`
 	From       string     `json:"from"`
@@ -160,7 +164,7 @@ type State struct {
 	Notices   map[string]*Notice
 	Messages  map[string]*Message
 	acked     map[string]map[int64]bool
-	idem      map[string]string // actor + "\x00" + key -> entity id
+	idem      map[string]string // actor + "\x00" + operation + "\x00" + key -> entity id
 	counters  map[string]int
 	events    []Ev
 	inboxes   map[string][]int // resident -> indexes into events, oldest first
@@ -194,7 +198,7 @@ func (s *State) apply(e Ev) string {
 	s.Seq = e.Seq
 	d := e.D
 	if d.Idem != "" {
-		s.idem[e.Actor+"\x00"+d.Idem] = d.ID
+		s.idem[e.Actor+"\x00"+e.Type+"\x00"+d.Idem] = d.ID
 	}
 	if d.ID != "" {
 		s.order[d.ID] = e.Seq
@@ -334,38 +338,41 @@ type Item struct {
 	Acked      bool      `json:"acked"`
 }
 
-func (s *State) taskRef(id string) *TaskRef {
+func (s *State) taskRef(id, resident string) *TaskRef {
 	t := s.Tasks[id]
-	if t == nil {
+	if !t.readableBy(resident) {
 		return nil
 	}
 	return &TaskRef{ID: t.ID, Title: t.Title, Status: t.Status, Result: t.Result}
 }
 
-func (s *State) item(e Ev) Item {
+func (s *State) item(e Ev, resident string) Item {
 	d := e.D
 	it := Item{Seq: e.Seq, At: e.At, From: e.Actor, Kind: e.Type}
 	switch e.Type {
 	case "task.created":
 		it.Kind, it.TaskID, it.Title, it.Text = "task", d.ID, d.Title, d.Body
 	case "message.sent":
-		it.Kind, it.TaskID, it.Text, it.Task = "message", d.TaskID, d.Text, s.taskRef(d.TaskID)
+		it.Kind, it.TaskID, it.Text, it.Task = "message", d.TaskID, d.Text, s.taskRef(d.TaskID, resident)
 	case "question.answered":
 		it.Kind, it.QuestionID, it.Text = "answer", d.ID, d.Answer
 		if q := s.Questions[d.ID]; q != nil {
-			it.TaskID, it.Question, it.Task = q.TaskID, q.Text, s.taskRef(q.TaskID)
+			it.TaskID, it.Question, it.Task = q.TaskID, q.Text, s.taskRef(q.TaskID, resident)
 		}
 	case "approval.decided":
 		it.Kind, it.ApprovalID, it.Text = "decision", d.ID, d.Decision
 		if a := s.Approvals[d.ID]; a != nil {
-			it.TaskID, it.Action, it.Task = a.TaskID, a.Action, s.taskRef(a.TaskID)
+			it.TaskID, it.Action, it.Task = a.TaskID, a.Action, s.taskRef(a.TaskID, resident)
 		}
 	case "task.status":
-		it.Kind, it.TaskID, it.Task = "task_update", d.ID, s.taskRef(d.ID)
+		it.Kind, it.TaskID, it.Task = "task_update", d.ID, s.taskRef(d.ID, resident)
 		it.Text = "owner set status to " + d.Status
 		if d.Note != nil && *d.Note != "" {
 			it.Text += ": " + *d.Note
 		}
+	}
+	if it.TaskID != "" && !s.Tasks[it.TaskID].readableBy(resident) {
+		it.TaskID = ""
 	}
 	return it
 }
@@ -380,7 +387,7 @@ func (s *State) inbox(resident string, after int64, limit int) []Item {
 		if len(out) >= limit {
 			break
 		}
-		it := s.item(e)
+		it := s.item(e, resident)
 		it.Acked = s.acked[resident][e.Seq]
 		out = append(out, it)
 	}
