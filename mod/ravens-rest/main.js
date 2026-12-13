@@ -99,6 +99,8 @@ export default class RavensRest extends View {
   edit(mode) {
     this.mode = mode;
     const r = this.selectedResident(), n = this.selectedItem();
+    this.editResident = r && { id: r.id, name: r.name };
+    this.editQuestion = n?.kind === "question" ? n.id : null;
     this.input.set_value("");
     this.inputHint = mode === "dispatch" ? `task for ${r?.name ?? "?"}: first line is the title` : mode === "answer" ? `answer ${n?.id}: ${n?.text ?? ""}` : `message to ${r?.name ?? "?"}`;
     this.input.focus();
@@ -106,12 +108,12 @@ export default class RavensRest extends View {
 
   submit(cx) {
     const text = this.input.value().trim();
-    const r = this.selectedResident(), n = this.selectedItem();
+    const r = this.editResident;
     if (text && this.mode === "dispatch" && r) {
       const [title, ...rest] = text.split(/\n|  \| /);
       this.act(cx, "POST", "/tasks", { to: r.id, title: title.slice(0, 200), body: [text.length > 200 ? text : "", ...rest].filter(Boolean).join("\n") || undefined }, `Dispatched to ${r.name}`);
-    } else if (text && this.mode === "answer" && n?.kind === "question") {
-      this.act(cx, "POST", `/questions/${n.id}/answer`, { answer: text }, "Answered");
+    } else if (text && this.mode === "answer" && this.editQuestion) {
+      this.act(cx, "POST", `/questions/${this.editQuestion}/answer`, { answer: text }, "Answered");
     } else if (text && this.mode === "message" && r) {
       this.act(cx, "POST", `/residents/${r.id}/message`, { text }, `Sent to ${r.name}`);
     }
@@ -139,7 +141,7 @@ export default class RavensRest extends View {
       this.act(cx, "POST", `/connections/requests/${n.id}/deny`, undefined, "Refused");
     } else if (n.kind === "notice" && choice === "dismiss") {
       this.act(cx, "POST", `/notices/${n.id}/dismiss`);
-    } else if (n.kind.startsWith("task.") && (choice === "retry" || choice === "cancel")) {
+    } else if (n.kind.startsWith("task.") && (choice === "retry" && n.kind === "task.failed" || choice === "cancel")) {
       this.act(cx, "POST", `/tasks/${n.id}/status`, { status: choice === "retry" ? "queued" : "cancelled" });
     }
   }
@@ -206,7 +208,8 @@ export default class RavensRest extends View {
           .child(btn(`cs-${n.id}`, `s as ${this.selectedResident()?.name ?? "selected"}`, t.accent, (cx) => this.resolve(cx, n, "as")))
           .child(btn(`cx-${n.id}`, "x refuse", t.blocked, (cx) => this.resolve(cx, n, "deny")));
         if (n.kind === "notice") actions.child(btn(`dis-${n.id}`, "x dismiss", t.muted, (cx) => this.resolve(cx, n, "dismiss")));
-        if (n.kind.startsWith("task.")) actions.child(btn(`re-${n.id}`, "r retry", t.accent, (cx) => this.resolve(cx, n, "retry"))).child(btn(`ca-${n.id}`, "c cancel", t.muted, (cx) => this.resolve(cx, n, "cancel")));
+        if (n.kind === "task.failed") actions.child(btn(`re-${n.id}`, "r retry", t.accent, (cx) => this.resolve(cx, n, "retry")));
+        if (n.kind.startsWith("task.")) actions.child(btn(`ca-${n.id}`, "c cancel", t.muted, (cx) => this.resolve(cx, n, "cancel")));
         return v_flex().id(`need-${n.kind}-${n.id}`).p(8).rounded(6).border(1).border_color(sel ? t.accent : t.border).bg(sel ? t.selected : t.background)
           .on_click((_e, cx) => { this.item = i; this.h.focus(); cx.notify(); })
           .child(h_flex().gap(6).items_center()
