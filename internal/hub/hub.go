@@ -120,7 +120,7 @@ func (h *Hub) emitLocked(typ, actor string, d Data) (func(), error) {
 	to := h.applyLocked(e)
 	n := Note{Event: e, Recipient: to}
 	if to != "" {
-		it := h.state.item(e)
+		it := h.state.item(e, to)
 		n.Item = &it
 	}
 	close(h.changed)
@@ -136,15 +136,17 @@ func (h *Hub) emitLocked(typ, actor string, d Data) (func(), error) {
 // do runs a command under the lock and notifies listeners after it returns.
 func (h *Hub) do(fn func(emit func(typ, actor string, d Data) error) error) error {
 	var after []func()
-	h.mu.Lock()
-	err := fn(func(typ, actor string, d Data) error {
-		notify, err := h.emitLocked(typ, actor, d)
-		if err == nil {
-			after = append(after, notify)
-		}
-		return err
-	})
-	h.mu.Unlock()
+	err := func() error {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return fn(func(typ, actor string, d Data) error {
+			notify, err := h.emitLocked(typ, actor, d)
+			if err == nil {
+				after = append(after, notify)
+			}
+			return err
+		})
+	}()
 	for _, f := range after {
 		f()
 	}
@@ -294,7 +296,7 @@ func (h *Hub) Task(id string) (Task, error) {
 // TaskFor returns a task the resident gave or was given.
 func (h *Hub) TaskFor(resident, id string) (Task, error) {
 	t, err := h.Task(id)
-	if err != nil || (t.To != resident && t.From != resident) {
+	if err != nil || !t.readableBy(resident) {
 		return Task{}, fail("not_found", "no task %s for you", id)
 	}
 	return t, nil
@@ -700,11 +702,11 @@ func (h *Hub) UpdateTask(actor string, in TaskUpdate) (Task, error) {
 }
 
 // once replays a retried write: the same idempotency key returns the first result.
-func (h *Hub) onceLocked(actor, key string) (string, bool) {
+func (h *Hub) onceLocked(actor, operation, key string) (string, bool) {
 	if key == "" {
 		return "", false
 	}
-	id, ok := h.state.idem[actor+"\x00"+key]
+	id, ok := h.state.idem[actor+"\x00"+operation+"\x00"+key]
 	return id, ok
 }
 
@@ -714,6 +716,17 @@ func (h *Hub) checkTaskLocked(id string) error {
 	}
 	_, err := h.taskLocked(id)
 	return err
+}
+
+func (h *Hub) checkTaskAccessLocked(actor, id string) error {
+	if id == "" {
+		return nil
+	}
+	t, err := h.taskLocked(id)
+	if err != nil || !t.readableBy(actor) {
+		return fail("not_found", "no task %s for you", id)
+	}
+	return nil
 }
 
 type AskInput struct {
@@ -727,11 +740,11 @@ func (h *Hub) AskOwner(actor string, in AskInput) (Question, bool, error) {
 	var out Question
 	var replayed bool
 	err := h.do(func(emit func(string, string, Data) error) error {
-		if id, ok := h.onceLocked(actor, in.IdempotencyKey); ok {
+		if id, ok := h.onceLocked(actor, "question.asked", in.IdempotencyKey); ok {
 			out, replayed = *h.state.Questions[id], true
 			return nil
 		}
-		if err := h.checkTaskLocked(in.TaskID); err != nil {
+		if err := h.checkTaskAccessLocked(actor, in.TaskID); err != nil {
 			return err
 		}
 		if in.Options != nil && (len(in.Options) < 2 || len(in.Options) > 8) {
@@ -768,11 +781,11 @@ func (h *Hub) RequestApproval(actor string, in ApprovalInput) (Approval, bool, e
 	var out Approval
 	var replayed bool
 	err := h.do(func(emit func(string, string, Data) error) error {
-		if id, ok := h.onceLocked(actor, in.IdempotencyKey); ok {
+		if id, ok := h.onceLocked(actor, "approval.requested", in.IdempotencyKey); ok {
 			out, replayed = *h.state.Approvals[id], true
 			return nil
 		}
-		if err := h.checkTaskLocked(in.TaskID); err != nil {
+		if err := h.checkTaskAccessLocked(actor, in.TaskID); err != nil {
 			return err
 		}
 		ttl := in.TTLMinutes
@@ -810,7 +823,7 @@ func (h *Hub) PostNotice(actor string, in NoticeInput) (Notice, bool, error) {
 	var out Notice
 	var replayed bool
 	err := h.do(func(emit func(string, string, Data) error) error {
-		if id, ok := h.onceLocked(actor, in.IdempotencyKey); ok {
+		if id, ok := h.onceLocked(actor, "notice.posted", in.IdempotencyKey); ok {
 			out, replayed = *h.state.Notices[id], true
 			return nil
 		}
@@ -845,7 +858,7 @@ func (h *Hub) MessageOwner(actor string, in MessageInput) (Message, bool, error)
 	var out Message
 	var replayed bool
 	err := h.do(func(emit func(string, string, Data) error) error {
-		if id, ok := h.onceLocked(actor, in.IdempotencyKey); ok {
+		if id, ok := h.onceLocked(actor, "message.sent", in.IdempotencyKey); ok {
 			out, replayed = *h.state.Messages[id], true
 			return nil
 		}

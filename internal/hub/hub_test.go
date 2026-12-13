@@ -307,3 +307,74 @@ func TestNeedsYouKeepsLogOrderWithinTheSameMillisecond(t *testing.T) {
 		t.Fatal(kinds)
 	}
 }
+
+func TestIdempotencyKeysArePerOperationAfterRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ravens.db")
+	h := open(t, path)
+	add(t, h, "a")
+	for pass := 0; pass < 2; pass++ {
+		q, qr, qe := h.AskOwner("a", hub.AskInput{Text: "question", IdempotencyKey: "same"})
+		a, ar, ae := h.RequestApproval("a", hub.ApprovalInput{Action: "action", IdempotencyKey: "same"})
+		n, nr, ne := h.PostNotice("a", hub.NoticeInput{Title: "notice", IdempotencyKey: "same"})
+		m, mr, me := h.MessageOwner("a", hub.MessageInput{Text: "message", IdempotencyKey: "same"})
+		if qe != nil || ae != nil || ne != nil || me != nil {
+			t.Fatalf("errors: %v %v %v %v", qe, ae, ne, me)
+		}
+		if q.ID != "Q-1" || a.ID != "A-1" || n.ID != "N-1" || m.ID != "M-1" {
+			t.Fatalf("IDs: %s %s %s %s", q.ID, a.ID, n.ID, m.ID)
+		}
+		want := pass > 0
+		if qr != want || ar != want || nr != want || mr != want {
+			t.Fatalf("replayed: %v %v %v %v", qr, ar, nr, mr)
+		}
+		h = open(t, path)
+	}
+}
+
+func TestQuestionAndApprovalTaskAccessMatchesTaskFor(t *testing.T) {
+	h := newHub(t)
+	add(t, h, "alice")
+	add(t, h, "bob")
+	task, err := h.Dispatch(hub.DispatchInput{To: "alice", Title: "private"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, actor := range []string{"alice", "bob", hub.Owner} {
+		for _, id := range []string{task.ID, "T-99", ""} {
+			want := "ok"
+			if id != "" {
+				want = code2(h.TaskFor(actor, id))
+			}
+			_, _, err := h.AskOwner(actor, hub.AskInput{Text: "question", TaskID: id})
+			if code(err) != want {
+				t.Errorf("question actor=%s task=%s: %v, want %s", actor, id, err, want)
+			}
+			_, _, err = h.RequestApproval(actor, hub.ApprovalInput{Action: "action", TaskID: id})
+			if code(err) != want {
+				t.Errorf("approval actor=%s task=%s: %v, want %s", actor, id, err, want)
+			}
+		}
+	}
+}
+
+func TestListenerHidesUnreadableTaskReferences(t *testing.T) {
+	h := newHub(t)
+	add(t, h, "alice")
+	add(t, h, "bob")
+	task, err := h.Dispatch(hub.DispatchInput{To: "alice", Title: "private"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var item *hub.Item
+	h.On(func(n hub.Note) {
+		if n.Recipient == "bob" {
+			item = n.Item
+		}
+	})
+	if _, err := h.MessageResident("bob", "hello", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if item == nil || item.Task != nil || item.TaskID != "" {
+		t.Fatalf("listener item: %+v", item)
+	}
+}
