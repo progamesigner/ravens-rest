@@ -90,6 +90,12 @@ func TestEventsSubscribeDeliverRetryIsolateUnsubscribe(t *testing.T) {
 	}
 
 	failures.Store(2)
+	// A probe must not consume a simulated webhook failure.
+	probe, err := http.Get(rx.URL + "/hook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = probe.Body.Close()
 	before := len(h.Events.Deliveries())
 	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("dots"), Title: "retry me"})
 	h.Events.Settle()

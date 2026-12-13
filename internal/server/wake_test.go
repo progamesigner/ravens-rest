@@ -5,10 +5,12 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/progamesigner/ravens-rest/internal/hub"
@@ -93,13 +95,22 @@ func TestFailedStartDoesNotWakePendingResidents(t *testing.T) {
 
 func TestWebhookWakeBatchesABurstWithBearer(t *testing.T) {
 	rx := newReceiver(t, nil)
-	h := start(t, withWake(func(c *server.Config) { c.Wake.Debounce = 80 * time.Millisecond; c.Wake.MinInterval = gaps(0) }))
+	h := start(t, withWake(func(c *server.Config) {
+		c.Wake.Debounce = 80 * time.Millisecond
+		c.Wake.MinInterval = gaps(0)
+		c.Wake.HTTP = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	}))
 	addResident(t, h, "grok", &hub.Wake{Type: "webhook", URL: rx.URL + "/fire", Bearer: "gk_secret"})
-	for _, title := range []string{"one", "two", "three"} {
-		_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("grok"), Title: title})
-	}
-	until(t, func() bool { return rx.count() == 1 })
-	h.Waker.Idle()
+	id := h.residentID("grok")
+	// Keep the burst inside the debounce window even when SQLite commits are slow.
+	synctest.Test(t, func(t *testing.T) {
+		for _, title := range []string{"one", "two", "three"} {
+			if _, err := h.Hub.Dispatch(hub.DispatchInput{To: id, Title: title}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h.Waker.Idle()
+	})
 	g := rx.all()
 	if len(g) != 1 {
 		t.Fatal("a burst must wake once", len(g))

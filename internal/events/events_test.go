@@ -172,6 +172,10 @@ func TestSubscribeKeepsLiveResidentAfterVerification(t *testing.T) {
 func TestPollDoesNotSkipConcurrentMessages(t *testing.T) {
 	ev := newEvents(t)
 	dots := ev.hub.Residents()[0].ID
+	// Exercise concurrent polling without syncing the WAL to disk after every message.
+	if _, err := ev.db.Exec("PRAGMA synchronous=NORMAL"); err != nil {
+		t.Fatal(err)
+	}
 	const messages = 2000
 	done := make(chan error, 1)
 	go func() {

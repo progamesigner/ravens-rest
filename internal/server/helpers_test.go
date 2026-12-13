@@ -129,6 +129,10 @@ type receiver struct {
 func newReceiver(t *testing.T, reply func(g got) (int, any)) *receiver {
 	rx := &receiver{}
 	rx.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
 		g := got{Header: r.Header.Clone(), Body: body, Path: r.URL.Path}
 		_ = json.Unmarshal(body, &g.JSON)
