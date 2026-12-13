@@ -19,7 +19,7 @@ ssh -R 80:localhost:7841 nokey@localhost.run           # testing only: the free 
 
 Or with Docker: `docker build -t ravens . && docker run -v ravens:/data -p 127.0.0.1:7841:7841 -p 127.0.0.1:7842:7842 ravens`.
 
-Data lives in `~/.local/state/ravens` (override with `RAVENS_DATA`). The owner token is in `owner-token` there; `ravens owner-token` prints it. Tunnel only port 7841 and never the owner port.
+Data lives in `~/.local/state/ravens` (override with `RAVENS_DATA`). The owner token is in `owner-token` there. `RAVENS_OWNER_TOKEN` overrides it for the daemon and CLI; `ravens owner-token` prints the effective token. Tunnel only port 7841 and never the owner port.
 
 Use `ravens backup /safe/path/ravens.db` while the daemon is running or stopped. It uses SQLite `VACUUM INTO` directly against `RAVENS_DATA/ravens.db`, so committed WAL data and every side table share one consistent snapshot without needing the owner API. The destination must not exist; it is created with mode `0600` because it contains resident credentials, OAuth token hashes and webhook secrets. Keep backups private. The separate `owner-token` file is not included; retain it separately to keep the same owner credential.
 

@@ -249,3 +249,59 @@ func TestSpentCodeRetentionExpires(t *testing.T) {
 		t.Fatal("expired spent codes were not reclaimed", n)
 	}
 }
+
+func TestApproveRejectsClosedRequestsWithoutCreatingResidents(t *testing.T) {
+	for _, status := range []string{"denied", "approved", "expired"} {
+		t.Run(status, func(t *testing.T) {
+			s, _ := testServer(t)
+			req := &Request{ClientName: "app", Status: "pending", Expires: s.now().Add(requestTTL), redirectURI: "https://app.example/cb"}
+			s.reqs["request"] = req
+			switch status {
+			case "denied":
+				if err := s.Deny("request"); err != nil {
+					t.Fatal(err)
+				}
+			case "approved":
+				req.Status = "approved"
+			case "expired":
+				req.Expires = s.now().Add(-time.Second)
+			}
+			if err := s.Approve("request", "", ""); !hub.IsCode(err, "not_found") {
+				t.Fatalf("approve: %v", err)
+			}
+			if residents := s.hub.Residents(); len(residents) != 0 {
+				t.Fatalf("rejected approval created %d residents", len(residents))
+			}
+		})
+	}
+}
+
+func TestApproveAndDenyClaimTheSameRequest(t *testing.T) {
+	s, _ := testServer(t)
+	w := registration(s)
+	if w.Code != 201 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var reg client
+	if err := json.Unmarshal(w.Body.Bytes(), &reg); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		name := fmt.Sprintf("app-%d", i)
+		s.reqs[name] = &Request{ClientID: reg.ID, ClientName: name, Status: "pending", Expires: s.now().Add(requestTTL), redirectURI: "https://app.example/cb"}
+		start := make(chan struct{})
+		approved, denied := make(chan error, 1), make(chan error, 1)
+		go func() { <-start; approved <- s.Approve(name, "", "") }()
+		go func() { <-start; denied <- s.Deny(name) }()
+		close(start)
+		approveErr, denyErr := <-approved, <-denied
+		_, residentErr := s.hub.Resident(name)
+		if approveErr == nil {
+			if !hub.IsCode(denyErr, "not_found") || residentErr != nil {
+				t.Fatalf("approved: deny=%v resident=%v", denyErr, residentErr)
+			}
+		} else if !hub.IsCode(approveErr, "not_found") || denyErr != nil || !hub.IsCode(residentErr, "not_found") {
+			t.Fatalf("denied: approve=%v deny=%v resident=%v", approveErr, denyErr, residentErr)
+		}
+	}
+}

@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -99,3 +100,33 @@ func TestWaitLongPolls(t *testing.T) {
 }
 
 func itoa(n int64) string { b, _ := json.Marshal(n); return string(b) }
+
+func TestOwnerBodySizeLimit(t *testing.T) {
+	for _, extra := range []string{"", " ", "!"} {
+		t.Run("extra="+extra, func(t *testing.T) {
+			h := start(t)
+			prefix := `{"name":"app"}`
+			raw := prefix + strings.Repeat(" ", (1<<20)-len(prefix)) + extra
+			req, err := http.NewRequest("POST", h.OwnerURL+"/api/residents", strings.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+h.OwnerToken)
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			want := http.StatusCreated
+			if extra != "" {
+				want = http.StatusRequestEntityTooLarge
+			}
+			if res.StatusCode != want {
+				t.Fatalf("status: %d, want %d", res.StatusCode, want)
+			}
+			if extra != "" && len(h.Hub.Residents()) != 0 {
+				t.Fatal("oversized request created a resident")
+			}
+		})
+	}
+}

@@ -502,13 +502,13 @@ func (s *Server) Pending() []Request {
 
 // Approve lets the request's client act as a resident: an existing one (resident) or a new one (name).
 func (s *Server) Approve(id, resident, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	req := s.reqs[id]
+	if req == nil || req.Status != "pending" || s.now().After(req.Expires) {
+		return &hub.Error{Code: "not_found", Message: "no pending connection " + id}
+	}
 	if resident == "" {
-		s.mu.Lock()
-		req := s.reqs[id]
-		s.mu.Unlock()
-		if req == nil {
-			return &hub.Error{Code: "not_found", Message: "no pending connection " + id}
-		}
 		if name == "" {
 			name = req.ClientName
 		}
@@ -519,12 +519,6 @@ func (s *Server) Approve(id, resident, name string) error {
 		resident = r.ID
 	} else if _, err := s.hub.Resident(resident); err != nil {
 		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	req := s.reqs[id]
-	if req == nil || req.Status != "pending" || s.now().After(req.Expires) {
-		return &hub.Error{Code: "not_found", Message: "no pending connection " + id}
 	}
 	grant := random("gr_", 12)
 	if _, err := s.db.Exec(`INSERT INTO oauth_grants (id, client_id, client_name, redirect_host, resident, resource, created_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`,
