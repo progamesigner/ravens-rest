@@ -145,7 +145,9 @@ func (ev *Events) Poll(resident string, p Params) (map[string]any, error) {
 	if err := checkName(p.Name); err != nil {
 		return nil, err
 	}
-	after := ev.hub.Seq()
+	// Read the watermark first so an empty page cannot skip a concurrent arrival.
+	watermark := ev.hub.Seq()
+	after := watermark
 	if p.Cursor != nil {
 		n, err := strconv.ParseInt(*p.Cursor, 10, 64)
 		if err != nil || n < 0 {
@@ -161,7 +163,7 @@ func (ev *Events) Poll(resident string, p Params) (map[string]any, error) {
 	items := ev.hub.Inbox(resident, after, limit+1)
 	page := items[:min(limit, len(items))]
 	out := make([]map[string]any, 0, len(page))
-	cursor := max(after, ev.hub.Seq())
+	cursor := max(after, watermark)
 	for _, it := range page {
 		out = append(out, Occurrence(it))
 	}
@@ -198,6 +200,10 @@ func (ev *Events) Subscribe(ctx context.Context, resident string, p Params) (map
 	if err := checkName(p.Name); err != nil {
 		return nil, err
 	}
+	live, err := ev.hub.Resident(resident)
+	if err != nil {
+		return nil, err
+	}
 	d := p.Delivery
 	if d.Mode != "webhook" {
 		return nil, jsonrpc.Errorf(jsonrpc.InvalidParams, "only webhook delivery is supported by events/subscribe", nil)
@@ -210,12 +216,10 @@ func (ev *Events) Subscribe(ctx context.Context, resident string, p Params) (map
 	}
 	s := sub{id: subID(resident, d.URL, p.Name, p.Arguments), resident: resident, name: p.Name, url: d.URL, secret: d.Secret}
 	var one int
-	err := ev.db.QueryRowContext(ctx, `SELECT 1 FROM verified_callbacks WHERE resident = ? AND url = ?`, resident, d.URL).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
+	err = ev.db.QueryRowContext(ctx, `SELECT 1 FROM verified_callbacks WHERE resident = ? AND url = ?`, resident, d.URL).Scan(&one)
+	needsVerification := errors.Is(err, sql.ErrNoRows)
+	if needsVerification {
 		if err := ev.verify(ctx, s); err != nil {
-			return nil, err
-		}
-		if _, err := ev.db.ExecContext(ctx, `INSERT OR REPLACE INTO verified_callbacks (resident, url, at_ms) VALUES (?, ?, ?)`, resident, d.URL, time.Now().UnixMilli()); err != nil {
 			return nil, err
 		}
 	} else if err != nil {
@@ -226,8 +230,16 @@ func (ev *Events) Subscribe(ctx context.Context, resident string, p Params) (map
 		ttl = min(max(time.Duration(*p.TTLMs)*time.Millisecond, minTTL), maxTTL)
 	}
 	expires := time.Now().Add(ttl).UTC().Truncate(time.Millisecond)
-	if _, err := ev.db.ExecContext(ctx, `INSERT OR REPLACE INTO event_subs (id, resident, name, url, secret, expires_ms) VALUES (?, ?, ?, ?, ?, ?)`,
-		s.id, resident, s.name, s.url, s.secret, expires.UnixMilli()); err != nil {
+	if err := ev.hub.WithLiveResident(live, func() error {
+		if needsVerification {
+			if _, err := ev.db.ExecContext(ctx, `INSERT OR REPLACE INTO verified_callbacks (resident, url, at_ms) VALUES (?, ?, ?)`, resident, d.URL, time.Now().UnixMilli()); err != nil {
+				return err
+			}
+		}
+		_, err := ev.db.ExecContext(ctx, `INSERT OR REPLACE INTO event_subs (id, resident, name, url, secret, expires_ms) VALUES (?, ?, ?, ?, ?, ?)`,
+			s.id, resident, s.name, s.url, s.secret, expires.UnixMilli())
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	return map[string]any{"id": s.id, "refreshBefore": expires, "cursor": strconv.FormatInt(ev.hub.Seq(), 10), "truncated": false}, nil

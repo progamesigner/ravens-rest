@@ -278,6 +278,20 @@ func (h *Hub) Resident(id string) (Resident, error) {
 	return *r, nil
 }
 
+// WithLiveResident guards external writes against removal or ID reuse; fn must not call the hub.
+func (h *Hub) WithLiveResident(resident Resident, fn func() error) error {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	r, err := h.residentLocked(resident.ID)
+	if err != nil {
+		return err
+	}
+	if r.generation != resident.generation {
+		return fail("not_found", "resident %s was replaced", resident.ID)
+	}
+	return fn()
+}
+
 func (h *Hub) Residents() []Resident {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
