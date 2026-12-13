@@ -66,4 +66,5 @@ Keep `0001_baseline.sql` as the compatibility fixture. `TestMigrationsPreserveBa
 
 ```sh
 go test -race ./...
+node --test mod/ravens-rest/main.test.mjs   # the Herdr mod, Node 24+
 ```
