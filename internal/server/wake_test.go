@@ -2,6 +2,10 @@ package server_test
 
 import (
 	"context"
+	"io"
+	"log/slog"
+	"net"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -9,6 +13,8 @@ import (
 
 	"github.com/progamesigner/ravens-rest/internal/hub"
 	"github.com/progamesigner/ravens-rest/internal/server"
+	"github.com/progamesigner/ravens-rest/internal/store"
+	"github.com/progamesigner/ravens-rest/internal/wake"
 	"github.com/progamesigner/ravens-rest/internal/webhooks"
 )
 
@@ -16,6 +22,73 @@ func withWake(f func(c *server.Config)) opt { return f }
 
 func gaps(d time.Duration) map[string]time.Duration {
 	return map[string]time.Duration{"webhook": d, "claude_routine": d, "hc": d, "command": d}
+}
+
+func TestFailedStartDoesNotWakePendingResidents(t *testing.T) {
+	for _, listener := range []string{"public", "owner"} {
+		t.Run(listener, func(t *testing.T) {
+			ctx := context.Background()
+			dir := t.TempDir()
+			log := slog.New(slog.NewTextHandler(io.Discard, nil))
+			st, err := store.Open(ctx, filepath.Join(dir, "ravens.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = st.Close() })
+			h, err := hub.New(ctx, st, log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = h.AddResident(hub.ResidentInput{ID: "agent", Name: "Agent", Wake: &hub.Wake{Type: "command", Argv: []string{"notify"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.MessageResident("agent", "pending", ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Close(); err != nil {
+				t.Fatal(err)
+			}
+			occupied, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer occupied.Close()
+			calls := make(chan struct{}, 2)
+			cfg := server.Config{
+				DataDir: dir, OwnerToken: "test", Log: log,
+				PublicAddr: "127.0.0.1:0", OwnerAddr: "127.0.0.1:0",
+				Wake: wake.Options{Debounce: 30 * time.Millisecond, Run: func(context.Context, []string, string) (int, string) {
+					calls <- struct{}{}
+					return 0, ""
+				}},
+			}
+			if listener == "public" {
+				cfg.PublicAddr = occupied.Addr().String()
+			} else {
+				cfg.OwnerAddr = occupied.Addr().String()
+			}
+			if s, err := server.Start(ctx, cfg); err == nil {
+				_ = s.Close()
+				t.Fatal("expected occupied listener to prevent startup")
+			}
+			select {
+			case <-calls:
+				t.Fatal("command wake ran after failed startup")
+			case <-time.After(150 * time.Millisecond):
+			}
+			cfg.PublicAddr, cfg.OwnerAddr = "127.0.0.1:0", "127.0.0.1:0"
+			s, err := server.Start(ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = s.Close() })
+			s.Waker.Idle()
+			if len(calls) != 1 {
+				t.Fatalf("got %d wakes after successful startup, want 1", len(calls))
+			}
+		})
+	}
 }
 
 func TestWebhookWakeBatchesABurstWithBearer(t *testing.T) {
