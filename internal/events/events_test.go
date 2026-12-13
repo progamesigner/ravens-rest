@@ -41,6 +41,10 @@ func TestSubscribeRefusesRemovedResidentAfterVerification(t *testing.T) {
 			ev := newEvents(t)
 			started, release := make(chan struct{}), make(chan struct{})
 			rx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost {
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
 				var body map[string]any
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Error(err)
@@ -51,6 +55,14 @@ func TestSubscribeRefusesRemovedResidentAfterVerification(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"challenge": body["challenge"]})
 			}))
 			defer rx.Close()
+			resp, err := rx.Client().Get(rx.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusMethodNotAllowed {
+				t.Errorf("GET callback status = %d, want %d", resp.StatusCode, http.StatusMethodNotAllowed)
+			}
 			p := Params{Name: EventName}
 			p.Delivery.Mode, p.Delivery.URL = "webhook", rx.URL
 			p.Delivery.Secret = "whsec_" + base64.StdEncoding.EncodeToString(make([]byte, 32))
@@ -63,7 +75,7 @@ func TestSubscribeRefusesRemovedResidentAfterVerification(t *testing.T) {
 				_, _, addErr = ev.hub.AddResident(hub.ResidentInput{ID: "dots", Name: "Replacement"})
 			}
 			close(release)
-			err := <-done
+			err = <-done
 			if removeErr != nil || addErr != nil {
 				t.Fatalf("remove: %v; recreate: %v", removeErr, addErr)
 			}
@@ -88,6 +100,10 @@ func TestSubscribeKeepsLiveResidentAfterVerification(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	rx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
@@ -100,6 +116,14 @@ func TestSubscribeKeepsLiveResidentAfterVerification(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"challenge": body["challenge"]})
 	}))
 	defer rx.Close()
+	resp, err := rx.Client().Get(rx.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("GET callback status = %d, want %d", resp.StatusCode, http.StatusMethodNotAllowed)
+	}
 	p := Params{Name: EventName}
 	p.Delivery.Mode, p.Delivery.URL = "webhook", rx.URL
 	p.Delivery.Secret = "whsec_" + base64.StdEncoding.EncodeToString(make([]byte, 32))
