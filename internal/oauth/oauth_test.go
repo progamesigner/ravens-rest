@@ -1,0 +1,251 @@
+package oauth
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/progamesigner/ravens-rest/internal/hub"
+	"github.com/progamesigner/ravens-rest/internal/store"
+)
+
+func testServer(t *testing.T) (*Server, *store.Store) {
+	t.Helper()
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "ravens.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h, err := hub.New(context.Background(), st, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(h, st.DB(), log, Config{Issuer: "https://hub.example", AllowInsecure: true}), st
+}
+
+func mustExec(t *testing.T, s *Server, q string, args ...any) {
+	t.Helper()
+	if _, err := s.db.Exec(q, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func registration(s *Server) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	s.register(w, httptest.NewRequest("POST", "/oauth/register", strings.NewReader(`{"redirect_uris":["https://app.example/cb"]}`)))
+	return w
+}
+
+func issueTokens(t *testing.T, s *Server) (url.Values, map[string]string) {
+	t.Helper()
+	w := registration(s)
+	if w.Code != 201 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var reg client
+	if err := json.Unmarshal(w.Body.Bytes(), &reg); err != nil {
+		t.Fatal(err)
+	}
+	verifier := strings.Repeat("v", 43)
+	sum := sha256.Sum256([]byte(verifier))
+	s.reqs["request"] = &Request{ClientID: reg.ID, ClientName: "app", Status: "pending", Expires: s.now().Add(requestTTL), redirectURI: "https://app.example/cb", resource: "https://hub.example/mcp", challenge: base64.RawURLEncoding.EncodeToString(sum[:])}
+	if err := s.Approve("request", "", "app"); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(s.reqs["request"].redirect)
+	f := url.Values{"grant_type": {"authorization_code"}, "client_id": {reg.ID}, "code": {u.Query().Get("code")}, "code_verifier": {verifier}}
+	w = tokenRequest(s, f)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	tokens := map[string]string{"access_token": body["access_token"].(string), "refresh_token": body["refresh_token"].(string)}
+	return f, tokens
+}
+
+func tokenRequest(s *Server, f url.Values) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("POST", "/oauth/token", strings.NewReader(f.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	s.token(w, r)
+	return w
+}
+
+func TestRemovedResidentDoesNotRecoverConnections(t *testing.T) {
+	s, _ := testServer(t)
+	f, tokens := issueTokens(t, s)
+	mustExec(t, s, `INSERT INTO event_subs VALUES ('sub', 'app', 'app', 'https://app.example/events', 'secret', ?)`, s.now().Add(time.Hour).UnixMilli())
+	mustExec(t, s, `INSERT INTO verified_callbacks VALUES ('app', 'https://app.example/events', ?)`, s.now().UnixMilli())
+	if err := s.hub.RemoveResident("app"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.hub.AddResident(hub.ResidentInput{ID: "app", Name: "replacement"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Authenticate(httptest.NewRequest("GET", "https://hub.example/mcp", nil), tokens["access_token"]); ok {
+		t.Error("old access token revived")
+	}
+	if w := tokenRequest(s, url.Values{"grant_type": {"refresh_token"}, "client_id": f["client_id"], "refresh_token": {tokens["refresh_token"]}}); w.Code != 400 {
+		t.Error("old refresh token revived", w.Code)
+	}
+	for _, table := range []string{"event_subs", "verified_callbacks"} {
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM ` + table + ` WHERE resident = 'app'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Error(table, "retained removed resident's subscriptions")
+		}
+	}
+}
+
+func TestRegistrationReclaimsUnconsentedClients(t *testing.T) {
+	s, _ := testServer(t)
+	now := time.Now()
+	s.nowFor = func() time.Time { return now }
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 1000; i++ {
+		if _, err := tx.Exec(`INSERT INTO oauth_clients VALUES (?, '', 'app', '["https://app.example/cb"]', ?)`, fmt.Sprint(i), now.Add(-25*time.Hour).UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO oauth_grants VALUES ('grant', '0', 'app', 'app.example', 'app', 'https://hub.example/mcp', ?, NULL)`, now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.client(httptest.NewRequest("GET", "/", nil), "1"); err == nil {
+		t.Fatal("expired unconsented client remains usable")
+	}
+	if w := registration(s); w.Code != 201 {
+		t.Fatal("unconsented registrations must expire", w.Code, w.Body.String())
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM oauth_clients`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatal("keep consented clients, reclaim the others", n)
+	}
+	if _, err := s.client(httptest.NewRequest("GET", "/", nil), "0"); err != nil {
+		t.Fatal("consented registration expired", err)
+	}
+}
+
+func TestRegistrationRateLimit(t *testing.T) {
+	s, _ := testServer(t)
+	now := time.Now()
+	s.nowFor = func() time.Time { return now }
+	for i := 0; i < 20; i++ {
+		if w := registration(s); w.Code != 201 {
+			t.Fatal(i, w.Code)
+		}
+	}
+	restarted := New(s.hub, s.db, s.log, s.cfg)
+	restarted.nowFor = s.nowFor
+	if w := registration(restarted); w.Code != 429 || w.Header().Get("Retry-After") == "" {
+		t.Fatal("registration burst must stay limited across restart", w.Code)
+	}
+	now = now.Add(time.Minute)
+	if w := registration(s); w.Code != 201 {
+		t.Fatal("rate limit must recover", w.Code)
+	}
+}
+
+func TestSpentCodeReplayAfterRestartRevokesGrant(t *testing.T) {
+	s, st := testServer(t)
+	f, tokens := issueTokens(t, s)
+	var path string
+	// Reopen the real database to exercise persistence across connections.
+	if err := s.db.QueryRow(`PRAGMA database_list`).Scan(new(int), new(string), &path); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := store.Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	restarted := New(s.hub, reopened.DB(), s.log, s.cfg)
+	if w := tokenRequest(restarted, f); w.Code != 400 {
+		t.Fatal("replayed code accepted", w.Code)
+	}
+	if _, ok := restarted.Authenticate(httptest.NewRequest("GET", "https://hub.example/mcp", nil), tokens["access_token"]); ok {
+		t.Fatal("replay after restart did not revoke access token")
+	}
+	if w := tokenRequest(restarted, url.Values{"grant_type": {"refresh_token"}, "client_id": f["client_id"], "refresh_token": {tokens["refresh_token"]}}); w.Code != 400 {
+		t.Fatal("refresh token survived replay", w.Code)
+	}
+}
+
+func TestMetadataCacheEvicts(t *testing.T) {
+	s, _ := testServer(t)
+	now := time.Now()
+	s.nowFor = func() time.Time { return now }
+	doc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(client{ID: "http://" + r.Host + r.URL.Path, RedirectURIs: []string{"https://app.example/cb"}})
+	}))
+	defer doc.Close()
+	for i := 0; i < 140; i++ {
+		id := fmt.Sprintf("%s/%d", doc.URL, i)
+		if _, err := s.metadataClient(httptest.NewRequest("GET", "/", nil), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(s.cimd) > 128 {
+		t.Error("metadata cache is unbounded", len(s.cimd))
+	}
+	now = now.Add(cimdTTL)
+	if _, err := s.metadataClient(httptest.NewRequest("GET", "/", nil), doc.URL+"/new"); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.cimd) != 1 {
+		t.Fatal("expired metadata was retained", len(s.cimd))
+	}
+}
+
+func TestSpentCodeRetentionExpires(t *testing.T) {
+	s, _ := testServer(t)
+	now := time.Now()
+	s.nowFor = func() time.Time { return now }
+	f, _ := issueTokens(t, s)
+	var storedHash string
+	if err := s.db.QueryRow(`SELECT hash FROM oauth_spent_codes`).Scan(&storedHash); err != nil {
+		t.Fatal(err)
+	}
+	if storedHash != hash(f.Get("code")) {
+		t.Fatal("spent code must be stored as its hash")
+	}
+	now = now.Add(refreshTTL)
+	if w := tokenRequest(s, f); w.Code != 400 {
+		t.Fatal("expired replay accepted", w.Code)
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM oauth_spent_codes`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatal("expired spent codes were not reclaimed", n)
+	}
+}

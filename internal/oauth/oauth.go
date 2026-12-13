@@ -30,14 +30,17 @@ import (
 )
 
 const (
-	Scope       = "ravens"
-	accessTTL   = time.Hour
-	refreshTTL  = 60 * 24 * time.Hour
-	codeTTL     = 5 * time.Minute
-	requestTTL  = 15 * time.Minute
-	cimdTTL     = 10 * time.Minute
-	maxClients  = 1000
-	maxAttempts = 5
+	Scope             = "ravens"
+	accessTTL         = time.Hour
+	refreshTTL        = 60 * 24 * time.Hour
+	codeTTL           = 5 * time.Minute
+	requestTTL        = 15 * time.Minute
+	cimdTTL           = 10 * time.Minute
+	maxClients        = 1000
+	maxCIMD           = 128
+	registrationTTL   = 24 * time.Hour
+	registrationBurst = 20
+	maxAttempts       = 5
 )
 
 type Config struct {
@@ -90,7 +93,6 @@ type Server struct {
 	mu     sync.Mutex
 	reqs   map[string]*Request
 	codes  map[string]*authCode
-	spent  map[string]string // used code hash -> grant, to revoke on replay
 	cimd   map[string]cimdEntry
 	nowFor func() time.Time
 }
@@ -103,7 +105,7 @@ type cimdEntry struct {
 func New(h *hub.Hub, db *sql.DB, log *slog.Logger, cfg Config) *Server {
 	cfg.Issuer = strings.TrimRight(cfg.Issuer, "/")
 	s := &Server{hub: h, db: db, log: log, cfg: cfg, fetch: netguard.Client(10 * time.Second),
-		reqs: map[string]*Request{}, codes: map[string]*authCode{}, spent: map[string]string{}, cimd: map[string]cimdEntry{}, nowFor: time.Now}
+		reqs: map[string]*Request{}, codes: map[string]*authCode{}, cimd: map[string]cimdEntry{}, nowFor: time.Now}
 	if cfg.AllowInsecure {
 		s.fetch = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
@@ -261,8 +263,27 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_client_metadata", "error_description": "token_endpoint_auth_method must be none, client_secret_post or client_secret_basic"})
 		return
 	}
-	var n int
-	_ = s.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM oauth_clients`).Scan(&n)
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
+		return
+	}
+	defer tx.Rollback()
+	now := s.now()
+	if _, err := tx.ExecContext(r.Context(), `DELETE FROM oauth_clients WHERE created_ms <= ? AND NOT EXISTS (SELECT 1 FROM oauth_grants WHERE client_id = oauth_clients.id)`, now.Add(-registrationTTL).UnixMilli()); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
+		return
+	}
+	var n, recent int
+	if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*), COALESCE(SUM(created_ms > ?), 0) FROM oauth_clients`, now.Add(-time.Minute).UnixMilli()).Scan(&n, &recent); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
+		return
+	}
+	if recent >= registrationBurst {
+		w.Header().Set("Retry-After", "60")
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "temporarily_unavailable"})
+		return
+	}
 	if n >= maxClients {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_client_metadata", "error_description": "too many registered clients"})
 		return
@@ -274,9 +295,12 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		secretHash = hash(secret)
 	}
 	uris, _ := json.Marshal(in.RedirectURIs)
-	now := s.now()
-	if _, err := s.db.ExecContext(r.Context(), `INSERT INTO oauth_clients (id, secret_hash, name, redirect_uris, created_ms) VALUES (?, ?, ?, ?, ?)`,
+	if _, err := tx.ExecContext(r.Context(), `INSERT INTO oauth_clients (id, secret_hash, name, redirect_uris, created_ms) VALUES (?, ?, ?, ?, ?)`,
 		id, secretHash, name, string(uris), now.UnixMilli()); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
 		return
 	}
@@ -304,7 +328,7 @@ func (s *Server) client(r *http.Request, id string) (client, error) {
 	}
 	var c client
 	var uris string
-	err := s.db.QueryRowContext(r.Context(), `SELECT id, name, redirect_uris, secret_hash FROM oauth_clients WHERE id = ?`, id).Scan(&c.ID, &c.Name, &uris, &c.secretHash)
+	err := s.db.QueryRowContext(r.Context(), `SELECT id, name, redirect_uris, secret_hash FROM oauth_clients WHERE id = ? AND (created_ms > ? OR EXISTS (SELECT 1 FROM oauth_grants WHERE client_id = oauth_clients.id))`, id, s.now().Add(-registrationTTL).UnixMilli()).Scan(&c.ID, &c.Name, &uris, &c.secretHash)
 	if err != nil {
 		return client{}, errors.New("unknown client_id")
 	}
@@ -315,6 +339,7 @@ func (s *Server) client(r *http.Request, id string) (client, error) {
 // metadataClient fetches a Client ID Metadata Document: the client_id is the URL of its own description.
 func (s *Server) metadataClient(r *http.Request, id string) (client, error) {
 	s.mu.Lock()
+	s.gcLocked()
 	e, ok := s.cimd[id]
 	s.mu.Unlock()
 	if ok && s.now().Sub(e.fetched) < cimdTTL {
@@ -348,6 +373,16 @@ func (s *Server) metadataClient(r *http.Request, id string) (client, error) {
 		c.Name = c.Name[:100]
 	}
 	s.mu.Lock()
+	s.gcLocked()
+	if len(s.cimd) >= maxCIMD {
+		oldest := ""
+		for key, entry := range s.cimd {
+			if oldest == "" || entry.fetched.Before(s.cimd[oldest].fetched) {
+				oldest = key
+			}
+		}
+		delete(s.cimd, oldest)
+	}
 	s.cimd[id] = cimdEntry{c: c, fetched: s.now()}
 	s.mu.Unlock()
 	return c, nil
@@ -372,6 +407,11 @@ func (s *Server) gcLocked() {
 	for id, r := range s.reqs {
 		if now.After(r.Expires) {
 			delete(s.reqs, id)
+		}
+	}
+	for id, entry := range s.cimd {
+		if !now.Before(entry.fetched.Add(cimdTTL)) {
+			delete(s.cimd, id)
 		}
 	}
 	for h, c := range s.codes {
@@ -672,21 +712,26 @@ var verifierPattern = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
 func (s *Server) exchangeCode(r *http.Request, c client, f url.Values) (string, *tokenError) {
 	h := hash(f.Get("code"))
 	s.mu.Lock()
-	code := s.codes[h]
-	delete(s.codes, h)
-	replayed := s.spent[h]
-	if code != nil {
-		s.spent[h] = code.grant
-	}
-	s.mu.Unlock()
+	defer s.mu.Unlock()
 	invalid := &tokenError{status: http.StatusBadRequest, code: "invalid_grant", desc: "the code is invalid, expired or used"}
+	if _, err := s.db.ExecContext(r.Context(), `DELETE FROM oauth_spent_codes WHERE expires_ms <= ?`, s.now().UnixMilli()); err != nil {
+		return "", &tokenError{status: http.StatusInternalServerError, code: "server_error"}
+	}
+	code := s.codes[h]
 	if code == nil {
-		// A replayed code means it leaked: everything issued from it goes.
-		if replayed != "" {
-			invalid.revokeGrant = replayed
+		var grant string
+		err := s.db.QueryRowContext(r.Context(), `SELECT grant_id FROM oauth_spent_codes WHERE hash = ?`, h).Scan(&grant)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", &tokenError{status: http.StatusInternalServerError, code: "server_error"}
 		}
+		invalid.revokeGrant = grant
 		return "", invalid
 	}
+	// Retain replay evidence for the lifetime of the refresh token issued from this code.
+	if _, err := s.db.ExecContext(r.Context(), `INSERT INTO oauth_spent_codes (hash, grant_id, expires_ms) VALUES (?, ?, ?)`, h, code.grant, s.now().Add(refreshTTL).UnixMilli()); err != nil {
+		return "", &tokenError{status: http.StatusInternalServerError, code: "server_error"}
+	}
+	delete(s.codes, h)
 	if s.now().After(code.expires) || code.clientID != c.ID {
 		return "", invalid
 	}

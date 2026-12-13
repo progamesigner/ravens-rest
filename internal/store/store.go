@@ -19,7 +19,7 @@ import (
 var migrationFiles embed.FS
 
 // Migrations only go forward; to undo one, add another.
-var migrations = []string{"0001_baseline.sql"}
+var migrations = []string{"0001_baseline.sql", "0002_spent_codes.sql"}
 
 // Event is one row of the log.
 type Event struct {
@@ -147,4 +147,22 @@ func (s *Store) Since(ctx context.Context, seq int64) ([]Event, error) {
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// RevokeResident removes connections and callback secrets before a resident ID can be reused.
+func (s *Store) RevokeResident(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE oauth_grants SET revoked_ms = ? WHERE resident = ? AND revoked_ms IS NULL`, time.Now().UnixMilli(), id); err != nil {
+		return err
+	}
+	for _, table := range []string{"event_subs", "verified_callbacks"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE resident = ?`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
