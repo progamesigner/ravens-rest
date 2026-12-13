@@ -536,6 +536,11 @@ func (s *Server) Approve(id, resident, name string) error {
 			grant, req.ClientID, req.ClientName, req.RedirectHost, res.ID, req.resource, created)
 		return err
 	}); err != nil {
+		if resident == "" {
+			if cleanupErr := s.hub.RemoveLiveResident(res); cleanupErr != nil && !hub.IsCode(cleanupErr, "not_found") {
+				return errors.Join(err, fmt.Errorf("remove new resident: %w", cleanupErr))
+			}
+		}
 		return err
 	}
 	code := random("rac_", 24)

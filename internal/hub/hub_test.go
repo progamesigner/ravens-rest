@@ -50,6 +50,33 @@ func add(t *testing.T, h *hub.Hub, name string) string {
 
 func ptr(s string) *string { return &s }
 
+func TestRemoveLiveResidentGuardsGeneration(t *testing.T) {
+	h := newHub(t)
+	original, _, err := h.AddResident(hub.ResidentInput{Name: "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.UpdateResident(original.ID, hub.ResidentPatch{Name: ptr("renamed")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.RemoveLiveResident(original); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Resident(original.ID); !hub.IsCode(err, "not_found") {
+		t.Fatalf("resident remains after removal: %v", err)
+	}
+	replacement, _, err := h.AddResident(hub.ResidentInput{ID: original.ID, Name: "replacement"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.RemoveLiveResident(original); !hub.IsCode(err, "not_found") {
+		t.Fatalf("remove stale generation: %v", err)
+	}
+	if got, err := h.Resident(original.ID); err != nil || got.Name != replacement.Name {
+		t.Fatalf("replacement changed: %+v, %v", got, err)
+	}
+}
+
 func TestDispatchLandsInInboxAndAckMarksReceived(t *testing.T) {
 	h := newHub(t)
 	r, _, err := h.AddResident(hub.ResidentInput{Name: "Grok", Kind: "grok_bot"})

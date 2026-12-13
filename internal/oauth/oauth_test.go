@@ -377,6 +377,9 @@ func TestApproveDoesNotGrantReplacementResident(t *testing.T) {
 			if err := <-done; !hub.IsCode(err, "not_found") {
 				t.Errorf("approve removed resident: %v", err)
 			}
+			if replacement, err := s.hub.Resident(resident); err != nil || replacement.Name != "replacement" {
+				t.Fatalf("replacement resident lost: %+v, %v", replacement, err)
+			}
 			if req.Status != "pending" || req.redirect != "" {
 				t.Error("rejected approval issued a redirect")
 			}
@@ -386,6 +389,46 @@ func TestApproveDoesNotGrantReplacementResident(t *testing.T) {
 			}
 			if len(grants) != 1 || len(s.codes) != 0 {
 				t.Fatalf("rejected approval left grants=%d codes=%d", len(grants), len(s.codes))
+			}
+		})
+	}
+}
+
+func TestApproveGrantFailureCleansUpOnlyNewResident(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
+			s, _ := testServer(t)
+			_, _ = issueTokens(t, s)
+			req := *s.reqs["request"]
+			req.Status, req.redirect = "pending", ""
+			s.reqs["second"] = &req
+			resident, name := "", "new-app"
+			if existing {
+				resident, name = "app", ""
+			}
+			mustExec(t, s, `CREATE TRIGGER fail_grant BEFORE INSERT ON oauth_grants BEGIN SELECT RAISE(FAIL, 'simulated grant write failure'); END`)
+			if err := s.Approve("second", resident, name); err == nil || !strings.Contains(err.Error(), "simulated grant write failure") {
+				t.Fatalf("approve grant failure: %v", err)
+			}
+			if _, err := s.hub.Resident("new-app"); !hub.IsCode(err, "not_found") {
+				t.Fatalf("failed approval left a new resident: %v", err)
+			}
+			if _, err := s.hub.Resident("app"); err != nil {
+				t.Fatalf("failed approval removed existing resident: %v", err)
+			}
+			grants, err := s.Grants()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if req.Status != "pending" || req.redirect != "" || len(grants) != 1 || len(s.codes) != 0 {
+				t.Fatalf("failed approval: request=%+v grants=%d codes=%d", req, len(grants), len(s.codes))
+			}
+			mustExec(t, s, `DROP TRIGGER fail_grant`)
+			if err := s.Approve("second", resident, name); err != nil {
+				t.Fatalf("retry approval: %v", err)
+			}
+			if req.Status != "approved" {
+				t.Fatalf("retry status: %s", req.Status)
 			}
 		})
 	}

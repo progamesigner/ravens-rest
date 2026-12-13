@@ -487,9 +487,22 @@ func (h *Hub) RotateToken(id string) (string, error) {
 }
 
 func (h *Hub) RemoveResident(id string) error {
+	return h.removeResident(id, nil)
+}
+
+// RemoveLiveResident removes only the generation captured in resident.
+func (h *Hub) RemoveLiveResident(resident Resident) error {
+	return h.removeResident(resident.ID, &resident)
+}
+
+func (h *Hub) removeResident(id string, resident *Resident) error {
 	return h.do(func(emit func(string, string, Data) error) error {
-		if _, err := h.residentLocked(id); err != nil {
+		r, err := h.residentLocked(id)
+		if err != nil {
 			return err
+		}
+		if resident != nil && r.generation != resident.generation {
+			return fail("not_found", "resident %s was replaced", id)
 		}
 		if err := h.store.RevokeResident(context.Background(), id); err != nil {
 			return err
