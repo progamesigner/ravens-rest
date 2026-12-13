@@ -38,6 +38,7 @@ type WakeResult struct {
 }
 
 type Resident struct {
+	generation int64
 	ID         string      `json:"id"`
 	Name       string      `json:"name"`
 	Kind       string      `json:"kind"`
@@ -209,7 +210,7 @@ func (s *State) apply(e Ev) string {
 	}
 	switch e.Type {
 	case "resident.added":
-		s.Residents[d.ID] = &Resident{ID: d.ID, Name: d.Name, Kind: d.Kind, Wake: *d.Wake, TokenHash: d.TokenHash, Active: true, JoinedAt: e.At}
+		s.Residents[d.ID] = &Resident{generation: e.Seq, ID: d.ID, Name: d.Name, Kind: d.Kind, Wake: *d.Wake, TokenHash: d.TokenHash, Active: true, JoinedAt: e.At}
 	case "resident.updated":
 		if r := s.Residents[d.ID]; r != nil {
 			if d.Name != "" {
