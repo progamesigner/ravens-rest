@@ -21,6 +21,10 @@ Or with Docker: `docker build -t ravens . && docker run -v ravens:/data -p 127.0
 
 Data lives in `~/.local/state/ravens` (override with `RAVENS_DATA`). The owner token is in `owner-token` there; `ravens owner-token` prints it. Tunnel only port 7841 and never the owner port.
 
+Use `ravens backup /safe/path/ravens.db` while the daemon is running or stopped. It uses SQLite `VACUUM INTO` directly against `RAVENS_DATA/ravens.db`, so committed WAL data and every side table share one consistent snapshot without needing the owner API. The destination must not exist; it is created with mode `0600` because it contains resident credentials, OAuth token hashes and webhook secrets. Keep backups private. The separate `owner-token` file is not included; retain it separately to keep the same owner credential.
+
+Stop the daemon before `ravens restore /safe/path/ravens.db`. Restore takes the same data directory lock as the daemon, validates and migrates a temporary copy, then replaces `ravens.db` and clears old WAL files. It refuses while the daemon or another restore holds the lock. Stop any other programs accessing the database too. Restart the daemon after restoring.
+
 `-public-url` (or `RAVENS_PUBLIC_URL`) is the OAuth issuer and must be the exact public base URL. Without it the hub takes the host from each request and assumes https for anything but localhost.
 
 ## Connect an assistant
@@ -51,6 +55,12 @@ Wakes are batched (one per burst) and spaced to each provider's limit: Grok rout
 Write `~/.config/ravens/owner.json` with `{"url": "http://<hub host>:7842", "token": "<owner token>"}`, then copy `mod/ravens-rest` into `~/.config/herdr-app/mods/` and run `herdr-app check ~/.config/herdr-app/mods/ravens-rest`.
 
 Keys: `j`/`k` move between items, `h`/`l` select a resident, `d` dispatches a task, `m` sends a message, `1`–`8` pick an answer option, `a` approves, `s` connects a client as the selected resident, `x` denies or dismisses, `r` retries and `c` cancels a failed task, `Esc` closes the input. Everything is also clickable.
+
+## Migrations
+
+Add the next numbered SQL file under `internal/store/migrations/` and append its filename to `migrations` in `internal/store/store.go`. Never edit an applied migration: changes only go forward, including fixes that undo earlier changes. Each migration and its version record run in one transaction; use simple semicolon-separated statements without transaction control, triggers or semicolons inside strings.
+
+Keep `0001_baseline.sql` as the compatibility fixture. `TestMigrationsPreserveBaselineState` builds that schema with historical events, applies all registered migrations and checks the entire folded hub state, authentication and ID counters. Add coverage for any data transformation, and take a backup before upgrading a deployed hub.
 
 ## Test
 
