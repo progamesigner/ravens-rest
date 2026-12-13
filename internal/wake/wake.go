@@ -100,6 +100,11 @@ func New(h *hub.Hub, log *slog.Logger, opts Options) *Waker {
 			w.Schedule(n.Recipient)
 		}
 	})
+	for _, r := range h.Residents() {
+		if h.Unacked(r.ID) > 0 {
+			w.Schedule(r.ID)
+		}
+	}
 	return w
 }
 
@@ -114,7 +119,11 @@ func (w *Waker) Schedule(id string) {
 	if w.stopped || w.timers[id] != nil {
 		return
 	}
-	delay := max(w.opts.Debounce, time.Until(w.last[id].Add(w.gaps[r.Wake.Type])))
+	last := w.last[id]
+	if r.LastWake != nil && r.LastWake.At.After(last) {
+		last = r.LastWake.At
+	}
+	delay := max(w.opts.Debounce, time.Until(last.Add(w.gaps[r.Wake.Type])))
 	w.wg.Add()
 	w.timers[id] = time.AfterFunc(delay, func() {
 		defer w.wg.Done()
