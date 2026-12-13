@@ -105,7 +105,6 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	s := &Server{Hub: h, store: st, lock: lock, OwnerToken: cfg.OwnerToken}
 	s.Events = events.New(h, st.DB(), cfg.Log, events.Options{AllowInsecure: cfg.AllowInsecure, Backoff: cfg.EventsBackoff})
 	cfg.Wake.AllowInsecure = cfg.AllowInsecure
-	s.Waker = wake.New(h, cfg.Log, cfg.Wake)
 	s.OAuth = oauth.New(h, st.DB(), cfg.Log, oauth.Config{Issuer: cfg.PublicURL, OwnerToken: cfg.OwnerToken, AllowInsecure: cfg.AllowInsecure})
 
 	pub := http.NewServeMux()
@@ -132,6 +131,7 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	s.PublicURL, s.OwnerURL = "http://"+pl.Addr().String(), "http://"+ol.Addr().String()
 	s.public = &http.Server{Handler: pub, ReadHeaderTimeout: 10 * time.Second}
 	s.owner = &http.Server{Handler: own, ReadHeaderTimeout: 10 * time.Second}
+	s.Waker = wake.New(h, cfg.Log, cfg.Wake)
 	go func() { _ = s.public.Serve(pl) }()
 	go func() { _ = s.owner.Serve(ol) }()
 	started = true
