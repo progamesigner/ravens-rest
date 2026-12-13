@@ -583,7 +583,8 @@ func (h *Hub) DecideApproval(id, decision string, now time.Time) (Approval, erro
 	return out, err
 }
 
-// OwnerSetTask reopens a finished task (queued), or accepts (completed) or cancels an open one.
+// OwnerSetTask reopens a finished task (queued), accepts (completed) an open one, or cancels an
+// open or failed one.
 func (h *Hub) OwnerSetTask(id, status, note string) (Task, error) {
 	var out Task
 	err := h.do(func(emit func(string, string, Data) error) error {
@@ -597,7 +598,7 @@ func (h *Hub) OwnerSetTask(id, status, note string) (Task, error) {
 				return fail("conflict", "task %s is still open", id)
 			}
 		case "completed", "cancelled":
-			if Final(t.Status) {
+			if Final(t.Status) && !(status == "cancelled" && t.Status == "failed") {
 				return fail("conflict", "task %s is already %s", id, t.Status)
 			}
 		default:

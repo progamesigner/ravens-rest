@@ -120,6 +120,26 @@ func TestOwnerReopensOnlyFinishedTasks(t *testing.T) {
 	}
 }
 
+func TestOwnerCancelsFailedTask(t *testing.T) {
+	h := newHub(t)
+	add(t, h, "a")
+	task, _ := h.Dispatch(hub.DispatchInput{To: "a", Title: "x"})
+	_, _ = h.UpdateTask("a", hub.TaskUpdate{TaskID: task.ID, Status: "failed", Note: ptr("no access")})
+	if _, err := h.OwnerSetTask(task.ID, "cancelled", ""); err != nil {
+		t.Fatal(err)
+	}
+	if needs := h.NeedsYou(time.Now()); len(needs) != 0 {
+		t.Fatalf("a cancelled task must leave needs-you: %+v", needs)
+	}
+	done, _ := h.Dispatch(hub.DispatchInput{To: "a", Title: "y"})
+	_, _ = h.UpdateTask("a", hub.TaskUpdate{TaskID: done.ID, Status: "completed", Result: ptr("ok")})
+	for _, s := range []string{"cancelled", "completed"} {
+		if c := code2(h.OwnerSetTask(done.ID, s, "")); c != "conflict" {
+			t.Fatalf("%s on completed: %s", s, c)
+		}
+	}
+}
+
 func TestQuestionsWithOptionsAcceptOnlyAnOption(t *testing.T) {
 	h := newHub(t)
 	add(t, h, "a")
