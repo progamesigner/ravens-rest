@@ -18,10 +18,13 @@ import (
 	"syscall"
 
 	"github.com/progamesigner/ravens-rest/internal/server"
+	"github.com/progamesigner/ravens-rest/internal/store"
 )
 
 const usage = `usage:
   ravens serve [-public 127.0.0.1:7841] [-owner 127.0.0.1:7842] [-public-url https://ravens.example.com]
+  ravens backup <file>
+  ravens restore <file>
   ravens owner-token
   ravens state
   ravens resident add <name> [-kind grok_bot] [-wake '{"type":"webhook","url":"…","bearer":"…"}']
@@ -70,6 +73,14 @@ func run(args []string) error {
 	switch cmd {
 	case "serve":
 		return serve(rest)
+	case "backup", "restore":
+		if len(rest) != 1 {
+			return fmt.Errorf("%s <file>", cmd)
+		}
+		if cmd == "backup" {
+			return store.Backup(context.Background(), filepath.Join(dataDir(), "ravens.db"), rest[0])
+		}
+		return restore(context.Background(), dataDir(), rest[0])
 	case "owner-token":
 		t, err := server.OwnerToken(dataDir())
 		if err == nil {

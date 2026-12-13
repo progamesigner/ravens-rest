@@ -47,6 +47,7 @@ type Server struct {
 	PublicURL  string // where the public listener is, e.g. http://127.0.0.1:7841
 	OwnerURL   string
 	store      *store.Store
+	lock       *os.File
 	public     *http.Server
 	owner      *http.Server
 }
@@ -75,6 +76,16 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, err
 	}
+	lock, err := store.LockDataDir(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	started := false
+	defer func() {
+		if !started {
+			_ = lock.Close()
+		}
+	}()
 	if cfg.OwnerToken == "" {
 		t, err := OwnerToken(cfg.DataDir)
 		if err != nil {
@@ -91,7 +102,7 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 		_ = st.Close()
 		return nil, err
 	}
-	s := &Server{Hub: h, store: st, OwnerToken: cfg.OwnerToken}
+	s := &Server{Hub: h, store: st, lock: lock, OwnerToken: cfg.OwnerToken}
 	s.Events = events.New(h, st.DB(), cfg.Log, events.Options{AllowInsecure: cfg.AllowInsecure, Backoff: cfg.EventsBackoff})
 	s.Waker = wake.New(h, cfg.Log, cfg.Wake)
 	s.OAuth = oauth.New(h, st.DB(), cfg.Log, oauth.Config{Issuer: cfg.PublicURL, OwnerToken: cfg.OwnerToken, AllowInsecure: cfg.AllowInsecure})
@@ -122,6 +133,7 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	s.owner = &http.Server{Handler: own, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = s.public.Serve(pl) }()
 	go func() { _ = s.owner.Serve(ol) }()
+	started = true
 	return s, nil
 }
 
@@ -136,5 +148,7 @@ func (s *Server) Close() error {
 	_ = s.owner.Shutdown(ctx)
 	s.Waker.Stop()
 	s.Events.Settle()
-	return s.store.Close()
+	err := s.store.Close()
+	_ = s.lock.Close()
+	return err
 }
