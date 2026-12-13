@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/progamesigner/ravens-rest/internal/store"
+	"github.com/progamesigner/ravens-rest/internal/webhooks"
 )
 
 // Error is a refused command. Code is one of invalid, not_found, conflict, forbidden, expired.
@@ -201,8 +203,14 @@ func ValidateWake(w *Wake) (Wake, error) {
 	}
 	switch w.Type {
 	case "webhook":
-		if !strings.HasPrefix(w.URL, "https://") && !strings.HasPrefix(w.URL, "http://") {
-			return Wake{}, fail("invalid", "wake.url must be http(s)")
+		u, err := url.Parse(w.URL)
+		if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
+			return Wake{}, fail("invalid", "wake.url must be an http(s) URL with a host")
+		}
+		if w.Secret != "" {
+			if _, err := webhooks.Key(w.Secret); err != nil {
+				return Wake{}, fail("invalid", "wake.secret: %s", err)
+			}
 		}
 	case "claude_routine":
 		if w.RoutineID == "" || w.Token == "" {

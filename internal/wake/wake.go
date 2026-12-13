@@ -18,6 +18,7 @@ import (
 
 	"github.com/progamesigner/ravens-rest/internal/hub"
 	"github.com/progamesigner/ravens-rest/internal/inflight"
+	"github.com/progamesigner/ravens-rest/internal/netguard"
 	"github.com/progamesigner/ravens-rest/internal/webhooks"
 )
 
@@ -50,12 +51,14 @@ type Options struct {
 	Backoff       func(n int) time.Duration
 	Run           Runner
 	HTTP          *http.Client
+	AllowInsecure bool // permits http and private webhook addresses in tests
 }
 
 type Waker struct {
 	hub     *hub.Hub
 	log     *slog.Logger
 	opts    Options
+	webhook *http.Client
 	gaps    map[string]time.Duration
 	mu      sync.Mutex
 	timers  map[string]*time.Timer
@@ -88,6 +91,10 @@ func New(h *hub.Hub, log *slog.Logger, opts Options) *Waker {
 		gaps[k] = v
 	}
 	w := &Waker{hub: h, log: log, opts: opts, gaps: gaps, timers: map[string]*time.Timer{}, last: map[string]time.Time{}}
+	w.webhook = netguard.Client(30 * time.Second)
+	if opts.AllowInsecure {
+		w.webhook = opts.HTTP
+	}
 	h.On(func(n hub.Note) {
 		if n.Recipient != "" {
 			w.Schedule(n.Recipient)
@@ -151,17 +158,27 @@ func (w *Waker) deliver(r hub.Resident, text string) (ok bool, detail string, re
 	case "webhook":
 		// Grok Bot routines take a bearer key; Standard Webhooks signing is added when a whsec_ secret is set.
 		body, _ := json.Marshal(map[string]any{"text": text, "resident": r.ID, "unacked": w.hub.Unacked(r.ID)})
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, wk.URL, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, wk.URL, bytes.NewReader(body))
+		if err != nil {
+			return false, "config error: invalid webhook URL", false
+		}
 		if wk.Secret != "" {
-			if h, err := webhooks.Sign(wk.Secret, "wake_"+r.ID+"_"+strconv.FormatInt(w.hub.Seq(), 10), body, time.Now()); err == nil {
-				req.Header = h
+			h, err := webhooks.Sign(wk.Secret, "wake_"+r.ID+"_"+strconv.FormatInt(w.hub.Seq(), 10), body, time.Now())
+			if err != nil {
+				return false, "config error: " + err.Error(), false
+			}
+			req.Header = h
+		}
+		if !w.opts.AllowInsecure {
+			if err := netguard.CheckURL(ctx, wk.URL); err != nil {
+				return false, "config error: webhook URL " + err.Error(), false
 			}
 		}
 		req.Header.Set("content-type", "application/json")
 		if wk.Bearer != "" {
 			req.Header.Set("authorization", "Bearer "+wk.Bearer)
 		}
-		res, err := w.opts.HTTP.Do(req)
+		res, err := w.webhook.Do(req)
 		if err != nil {
 			return false, err.Error(), true
 		}
