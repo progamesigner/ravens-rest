@@ -130,16 +130,19 @@ func (w *Waker) Schedule(id string) {
 
 func (w *Waker) fire(id string) {
 	r, err := w.hub.Resident(id)
-	if err != nil || w.hub.Unacked(id) == 0 {
+	if err != nil {
 		return
 	}
-	text := Text(w.hub, r)
 	for attempt := 0; attempt <= w.opts.Retries; attempt++ {
+		text, unacked, err := Text(w.hub, r)
+		if err != nil || unacked == 0 {
+			return
+		}
 		w.mu.Lock()
 		w.last[id] = time.Now()
 		w.mu.Unlock()
-		ok, detail, retry := w.deliver(r, text)
-		w.hub.RecordWake(id, r.Wake.Type, ok, detail)
+		ok, detail, retry := w.deliver(r, text, unacked)
+		w.hub.RecordWake(id, r.Wake.Type, ok, detail, r)
 		w.mu.Lock()
 		stopped := w.stopped
 		w.mu.Unlock()
@@ -150,14 +153,14 @@ func (w *Waker) fire(id string) {
 	}
 }
 
-func (w *Waker) deliver(r hub.Resident, text string) (ok bool, detail string, retry bool) {
+func (w *Waker) deliver(r hub.Resident, text string, unacked int) (ok bool, detail string, retry bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	wk := r.Wake
 	switch wk.Type {
 	case "webhook":
 		// Grok Bot routines take a bearer key; Standard Webhooks signing is added when a whsec_ secret is set.
-		body, _ := json.Marshal(map[string]any{"text": text, "resident": r.ID, "unacked": w.hub.Unacked(r.ID)})
+		body, _ := json.Marshal(map[string]any{"text": text, "resident": r.ID, "unacked": unacked})
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, wk.URL, bytes.NewReader(body))
 		if err != nil {
 			return false, "config error: invalid webhook URL", false
@@ -248,9 +251,13 @@ func (w *Waker) Stop() {
 func (w *Waker) Idle() { w.wg.Wait() }
 
 // Text is what a woken resident reads: how much is new, the newest item, and what to do.
-func Text(h *hub.Hub, r hub.Resident) string {
+func Text(h *hub.Hub, r hub.Resident) (string, int, error) {
+	items, count, err := h.InboxFor(r, 0, 1<<30)
+	if err != nil {
+		return "", 0, err
+	}
 	var unacked []hub.Item
-	for _, it := range h.Inbox(r.ID, 0, 1<<30) {
+	for _, it := range items {
 		if !it.Acked {
 			unacked = append(unacked, it)
 		}
@@ -268,5 +275,5 @@ func Text(h *hub.Hub, r hub.Resident) string {
 		lines = append(lines, "Newest: "+s+": "+clip(n.Text, 1500))
 	}
 	lines = append(lines, "Use the ravens MCP tools: call inbox to read everything, ack what you have read, then report with task_update, ask_owner or request_approval.")
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "\n"), count, nil
 }

@@ -971,11 +971,14 @@ func (h *Hub) MessageOwner(actor string, in MessageInput, authenticated ...Resid
 }
 
 // RecordWake logs a wake attempt so the owner can see whether residents are reachable.
-func (h *Hub) RecordWake(resident, adapter string, ok bool, detail string) {
+func (h *Hub) RecordWake(resident, adapter string, ok bool, detail string, authenticated ...Resident) {
 	if len(detail) > 300 {
 		detail = detail[:300]
 	}
 	err := h.do(func(emit func(string, string, Data) error) error {
+		if err := h.checkAuthenticatedLocked(resident, authenticated); err != nil {
+			return err
+		}
 		return emit("wake.attempted", "system", Data{Resident: resident, Adapter: adapter, OK: ok, Detail: detail})
 	})
 	if err != nil {
