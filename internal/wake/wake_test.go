@@ -50,27 +50,27 @@ func TestRestartRestoresPendingWake(t *testing.T) {
 			}
 			w := New(h, log, Options{Debounce: time.Hour})
 			t.Cleanup(w.Stop)
-			_, _, err = h.AddResident(hub.ResidentInput{ID: "agent", Name: "Agent", Wake: &hub.Wake{Type: tc.wakeType, Argv: []string{"notify"}}})
+			resident, _, err := h.AddResident(hub.ResidentInput{Name: "Agent", Wake: &hub.Wake{Type: tc.wakeType, Argv: []string{"notify"}}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !tc.empty {
-				if _, err := h.Dispatch(hub.DispatchInput{To: "agent", Title: "pending"}); err != nil {
+				if _, err := h.Dispatch(hub.DispatchInput{To: resident.ID, Title: "pending"}); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if tc.acked {
-				if _, err := h.Ack("agent", []int64{h.Inbox("agent", 0, 1)[0].Seq}); err != nil {
+				if _, err := h.Ack(resident.ID, []int64{h.Inbox(resident.ID, 0, 1)[0].Seq}); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if tc.removed {
-				if err := h.RemoveResident("agent"); err != nil {
+				if err := h.RemoveResident(resident.ID); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if tc.previous {
-				h.RecordWake("agent", tc.wakeType, !tc.failed, "previous attempt")
+				h.RecordWake(resident.ID, tc.wakeType, !tc.failed, "previous attempt")
 			}
 			w.Stop()
 			if err := st.Close(); err != nil {
@@ -87,7 +87,7 @@ func TestRestartRestoresPendingWake(t *testing.T) {
 			const gap = 250 * time.Millisecond
 			var earliest time.Time
 			if tc.previous {
-				r, err := h.Resident("agent")
+				r, err := h.Resident(resident.ID)
 				if err != nil || r.LastWake == nil {
 					t.Fatalf("last wake not restored: %+v, %v", r, err)
 				}
@@ -202,17 +202,18 @@ func TestWebhookAllowsPrivateAddressOnlyWhenInsecure(t *testing.T) {
 
 func TestTextRejectsReplacedResident(t *testing.T) {
 	w := newWaker(t, Options{Debounce: time.Hour})
-	r, _, err := w.hub.AddResident(hub.ResidentInput{ID: "app", Name: "old"})
+	r, _, err := w.hub.AddResident(hub.ResidentInput{Name: "old"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := w.hub.RemoveResident(r.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := w.hub.AddResident(hub.ResidentInput{ID: r.ID, Name: "replacement"}); err != nil {
+	replacement, _, err := w.hub.AddResident(hub.ResidentInput{Name: "old"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.hub.MessageResident(r.ID, "REPLACEMENT_PRIVATE_MESSAGE", ""); err != nil {
+	if _, err := w.hub.MessageResident(replacement.ID, "REPLACEMENT_PRIVATE_MESSAGE", ""); err != nil {
 		t.Fatal(err)
 	}
 	if text, count, err := Text(w.hub, r); !hub.IsCode(err, "not_found") || text != "" || count != 0 {
@@ -222,7 +223,7 @@ func TestTextRejectsReplacedResident(t *testing.T) {
 
 func TestWakeReplacementDuringDelivery(t *testing.T) {
 	w := newWaker(t, Options{Debounce: time.Hour, Retries: 1, Backoff: func(int) time.Duration { return 0 }})
-	r, _, err := w.hub.AddResident(hub.ResidentInput{ID: "app", Name: "old", Wake: &hub.Wake{Type: "command", Argv: []string{"old-destination"}}})
+	r, _, err := w.hub.AddResident(hub.ResidentInput{Name: "old", Wake: &hub.Wake{Type: "command", Argv: []string{"old-destination"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,18 +254,16 @@ func TestWakeReplacementDuringDelivery(t *testing.T) {
 		if err := w.hub.RemoveResident(r.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := w.hub.AddResident(hub.ResidentInput{ID: r.ID, Name: "replacement"}); err != nil {
+		replacement, _, err := w.hub.AddResident(hub.ResidentInput{Name: "old"})
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := w.hub.MessageResident(r.ID, "REPLACEMENT_PRIVATE_MESSAGE", ""); err != nil {
+		if _, err := w.hub.MessageResident(replacement.ID, "REPLACEMENT_PRIVATE_MESSAGE", ""); err != nil {
 			t.Fatal(err)
 		}
 	}()
 	<-done
-	replacement, err := w.hub.Resident(r.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	replacement := w.hub.Residents()[0]
 	if replacement.LastWake != nil || calls != 1 {
 		t.Fatalf("stale wake affected replacement: LastWake=%+v calls=%d", replacement.LastWake, calls)
 	}
@@ -289,5 +288,53 @@ func TestWebhookUsesSnapshotCount(t *testing.T) {
 	ok, detail, retry := w.deliver(hub.Resident{ID: "app", Wake: hub.Wake{Type: "webhook", URL: srv.URL}}, "snapshot text", 3)
 	if !ok || retry {
 		t.Fatalf("got %v, %q, %v", ok, detail, retry)
+	}
+}
+
+func TestSameNameResidentDoesNotInheritTimerOrSpacing(t *testing.T) {
+	calls := make(chan []string, 2)
+	w := newWaker(t, Options{Debounce: 5 * time.Millisecond, Run: func(_ context.Context, argv []string, _ string) (int, string) {
+		calls <- argv
+		return 0, ""
+	}})
+	old, _, err := w.hub.AddResident(hub.ResidentInput{Name: "Same", Wake: &hub.Wake{Type: "command", Argv: []string{"old"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.last[old.ID] = time.Now().Add(time.Hour)
+	w.mu.Unlock()
+	if _, err := w.hub.MessageResident(old.ID, "old", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.hub.RemoveResident(old.ID); err != nil {
+		t.Fatal(err)
+	}
+	next, _, err := w.hub.AddResident(hub.ResidentInput{Name: "Same", Wake: &hub.Wake{Type: "command", Argv: []string{"new"}}})
+	if err != nil || next.ID == old.ID {
+		t.Fatalf("replacement: %+v %v", next, err)
+	}
+	if _, err := w.hub.MessageResident(next.ID, "new", ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case argv := <-calls:
+		if len(argv) != 1 || argv[0] != "new" {
+			t.Fatalf("old timer delivered: %v", argv)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("new resident blocked by old spacing or timer")
+	}
+	w.fire(old.ID)
+	w.mu.Lock()
+	oldTimer := w.timers[old.ID] != nil
+	w.mu.Unlock()
+	if !oldTimer {
+		t.Fatal("test did not retain the old pending timer")
+	}
+	select {
+	case argv := <-calls:
+		t.Fatalf("old callback delivered to new resident: %v", argv)
+	default:
 	}
 }

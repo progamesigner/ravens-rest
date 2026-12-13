@@ -12,12 +12,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/google/uuid"
 
 	"github.com/progamesigner/ravens-rest/internal/store"
 	"github.com/progamesigner/ravens-rest/internal/webhooks"
@@ -190,11 +191,7 @@ func optText(v *string, field string, max int) (*string, error) {
 	return &s, nil
 }
 
-var (
-	idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
-	nonSlug   = regexp.MustCompile(`[^a-z0-9]+`)
-	wakeTypes = []string{"none", "webhook", "claude_routine", "mcp_events", "hc", "command"}
-)
+var wakeTypes = []string{"none", "webhook", "claude_routine", "mcp_events", "hc", "command"}
 
 func ValidateWake(w *Wake) (Wake, error) {
 	if w == nil {
@@ -415,28 +412,34 @@ func (h *Hub) Question(id string) (Question, bool) {
 
 // Snapshot is everything the owner's view shows.
 type Snapshot struct {
-	Seq       int64      `json:"seq"`
-	Residents []Resident `json:"residents"`
-	NeedsYou  []Need     `json:"needsYou"`
-	Tasks     []Task     `json:"tasks"`
-	Questions []Question `json:"questions"`
-	Approvals []Approval `json:"approvals"`
-	Notices   []Notice   `json:"notices"`
-	Messages  []Message  `json:"messages"`
+	Seq           int64             `json:"seq"`
+	ResidentNames map[string]string `json:"residentNames"`
+	Residents     []Resident        `json:"residents"`
+	NeedsYou      []Need            `json:"needsYou"`
+	Tasks         []Task            `json:"tasks"`
+	Questions     []Question        `json:"questions"`
+	Approvals     []Approval        `json:"approvals"`
+	Notices       []Notice          `json:"notices"`
+	Messages      []Message         `json:"messages"`
 }
 
 func (h *Hub) Snapshot(now time.Time) Snapshot {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	s := h.state
+	names := make(map[string]string, len(s.Residents))
+	for id, r := range s.Residents {
+		names[id] = r.Name
+	}
 	return Snapshot{
-		Seq:       s.Seq,
-		NeedsYou:  s.needsYou(now),
-		Tasks:     recent(s.Tasks, func(t *Task) time.Time { return t.UpdatedAt }, 200),
-		Questions: recent(s.Questions, func(q *Question) time.Time { return q.AskedAt }, 50),
-		Approvals: recent(s.Approvals, func(a *Approval) time.Time { return a.RequestedAt }, 50),
-		Notices:   recent(s.Notices, func(n *Notice) time.Time { return n.PostedAt }, 50),
-		Messages:  recent(s.Messages, func(m *Message) time.Time { return m.At }, 100),
+		ResidentNames: names,
+		Seq:           s.Seq,
+		NeedsYou:      s.needsYou(now),
+		Tasks:         recent(s.Tasks, func(t *Task) time.Time { return t.UpdatedAt }, 200),
+		Questions:     recent(s.Questions, func(q *Question) time.Time { return q.AskedAt }, 50),
+		Approvals:     recent(s.Approvals, func(a *Approval) time.Time { return a.RequestedAt }, 50),
+		Notices:       recent(s.Notices, func(n *Notice) time.Time { return n.PostedAt }, 50),
+		Messages:      recent(s.Messages, func(m *Message) time.Time { return m.At }, 100),
 	}
 }
 
@@ -458,15 +461,12 @@ func (h *Hub) AddResident(in ResidentInput) (Resident, string, error) {
 		if err != nil {
 			return err
 		}
-		id := in.ID
-		if id == "" {
-			id = strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(name), "-"), "-")
+		if in.ID != "" {
+			return fail("invalid", "resident ids are generated")
 		}
-		if !idPattern.MatchString(id) {
-			return fail("invalid", "id must be lowercase letters, digits and dashes")
-		}
-		if r := h.state.Residents[id]; id == Owner || (r != nil && r.Active) {
-			return fail("conflict", "resident %s exists", id)
+		id := uuid.NewString()
+		for h.state.Residents[id] != nil {
+			id = uuid.NewString()
 		}
 		wake, err := ValidateWake(in.Wake)
 		if err != nil {

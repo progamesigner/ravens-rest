@@ -59,3 +59,24 @@ func TestInboxKeepsReadableTaskReferences(t *testing.T) {
 		t.Fatal(items)
 	}
 }
+
+func TestLiveGuardsRejectDifferentGenerationWithSameID(t *testing.T) {
+	h := &Hub{state: newState()}
+	live := Resident{ID: "legacy", Active: true, generation: 2}
+	h.state.Residents[live.ID] = &live
+	stale := live
+	stale.generation = 1
+	called := false
+	if err := h.WithLiveResident(stale, func() error { called = true; return nil }); !IsCode(err, "not_found") || called {
+		t.Fatalf("stale generation passed guard: %v called=%t", err, called)
+	}
+	if err := h.RemoveLiveResident(stale); !IsCode(err, "not_found") {
+		t.Fatalf("removed different generation: %v", err)
+	}
+	if _, _, err := h.InboxFor(stale, 0, 100); !IsCode(err, "not_found") {
+		t.Fatalf("read different generation: %v", err)
+	}
+	if _, err := h.Ack(stale.ID, []int64{1}, stale); !IsCode(err, "not_found") {
+		t.Fatalf("acked different generation: %v", err)
+	}
+}

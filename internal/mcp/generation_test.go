@@ -60,14 +60,15 @@ func TestReplacementBetweenLiveCheckAndToolCall(t *testing.T) {
 			if err := h.RemoveResident(me.ID); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := h.AddResident(hub.ResidentInput{Name: "agent"}); err != nil {
-				t.Fatal(err)
-			}
-			task, err := h.Dispatch(hub.DispatchInput{To: me.ID, Title: "replacement private task"})
+			replacement, _, err := h.AddResident(hub.ResidentInput{Name: "agent"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			items := h.Inbox(me.ID, 0, 100)
+			task, err := h.Dispatch(hub.DispatchInput{To: replacement.ID, Title: "replacement private task"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			items := h.Inbox(replacement.ID, 0, 100)
 			params, err = json.Marshal(map[string]any{"name": tool, "arguments": map[string]any{
 				"taskId": task.ID, "status": "running", "seqs": []int64{items[len(items)-1].Seq},
 				"text": "old request", "action": "old request", "title": "old request",
@@ -78,10 +79,10 @@ func TestReplacementBetweenLiveCheckAndToolCall(t *testing.T) {
 			if strings.HasPrefix(tool, "events/") {
 				const url = "http://callback.example/events"
 				secret := "whsec_" + base64.StdEncoding.EncodeToString(make([]byte, 32))
-				if _, err := st.DB().Exec(`INSERT INTO verified_callbacks (resident, url, at_ms) VALUES (?, ?, ?)`, me.ID, url, time.Now().UnixMilli()); err != nil {
+				if _, err := st.DB().Exec(`INSERT INTO verified_callbacks (resident, url, at_ms) VALUES (?, ?, ?)`, replacement.ID, url, time.Now().UnixMilli()); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := st.DB().Exec(`INSERT INTO event_subs (id, resident, name, url, secret, expires_ms) VALUES (?, ?, ?, ?, ?, ?)`, "replacement-sub", me.ID, events.EventName, url, secret, time.Now().Add(time.Hour).UnixMilli()); err != nil {
+				if _, err := st.DB().Exec(`INSERT INTO event_subs (id, resident, name, url, secret, expires_ms) VALUES (?, ?, ?, ?, ?, ?)`, "replacement-sub", replacement.ID, events.EventName, url, secret, time.Now().Add(time.Hour).UnixMilli()); err != nil {
 					t.Fatal(err)
 				}
 				params, err = json.Marshal(map[string]any{"name": events.EventName, "cursor": "0", "delivery": map[string]any{"mode": "webhook", "url": url, "secret": secret}})

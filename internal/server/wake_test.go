@@ -39,11 +39,11 @@ func TestFailedStartDoesNotWakePendingResidents(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, _, err = h.AddResident(hub.ResidentInput{ID: "agent", Name: "Agent", Wake: &hub.Wake{Type: "command", Argv: []string{"notify"}}})
+			resident, _, err := h.AddResident(hub.ResidentInput{Name: "Agent", Wake: &hub.Wake{Type: "command", Argv: []string{"notify"}}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := h.MessageResident("agent", "pending", ""); err != nil {
+			if _, err := h.MessageResident(resident.ID, "pending", ""); err != nil {
 				t.Fatal(err)
 			}
 			if err := st.Close(); err != nil {
@@ -96,7 +96,7 @@ func TestWebhookWakeBatchesABurstWithBearer(t *testing.T) {
 	h := start(t, withWake(func(c *server.Config) { c.Wake.Debounce = 80 * time.Millisecond; c.Wake.MinInterval = gaps(0) }))
 	addResident(t, h, "grok", &hub.Wake{Type: "webhook", URL: rx.URL + "/fire", Bearer: "gk_secret"})
 	for _, title := range []string{"one", "two", "three"} {
-		_, _ = h.Hub.Dispatch(hub.DispatchInput{To: "grok", Title: title})
+		_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("grok"), Title: title})
 	}
 	until(t, func() bool { return rx.count() == 1 })
 	h.Waker.Idle()
@@ -108,7 +108,7 @@ func TestWebhookWakeBatchesABurstWithBearer(t *testing.T) {
 	if g[0].Header.Get("Authorization") != "Bearer gk_secret" || !strings.Contains(text, "3 new item") || !strings.Contains(text, "three") {
 		t.Fatal(g[0].Header, text)
 	}
-	until(t, func() bool { r, _ := h.Hub.Resident("grok"); return r.LastWake != nil && r.LastWake.OK })
+	until(t, func() bool { r, _ := h.Hub.Resident(h.residentID("grok")); return r.LastWake != nil && r.LastWake.OK })
 }
 
 func TestWebhookWakeSignsWithASecret(t *testing.T) {
@@ -116,7 +116,7 @@ func TestWebhookWakeSignsWithASecret(t *testing.T) {
 	h := start(t, withWake(func(c *server.Config) { c.Wake.MinInterval = gaps(0) }))
 	sec := secret(t)
 	addResident(t, h, "grok", &hub.Wake{Type: "webhook", URL: rx.URL, Secret: sec})
-	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: "grok", Title: "x"})
+	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("grok"), Title: "x"})
 	until(t, func() bool { return rx.count() == 1 })
 	if g := rx.all()[0]; !webhooks.Verify(sec, g.Header, g.Body, time.Now(), time.Minute) {
 		t.Fatal("wake must verify")
@@ -130,10 +130,10 @@ func TestSecondBurstWaitsForTheInterval(t *testing.T) {
 		c.Wake.MinInterval = gaps(400 * time.Millisecond)
 	}))
 	addResident(t, h, "grok", &hub.Wake{Type: "webhook", URL: rx.URL})
-	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: "grok", Title: "a"})
+	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("grok"), Title: "a"})
 	until(t, func() bool { return rx.count() == 1 })
 	first := time.Now()
-	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: "grok", Title: "b"})
+	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("grok"), Title: "b"})
 	until(t, func() bool { return rx.count() == 2 })
 	if time.Since(first) < 300*time.Millisecond {
 		t.Fatal("did not wait for the interval")
@@ -150,29 +150,29 @@ func TestNoWakeWhenAckedAndRetriesOnlyServerErrors(t *testing.T) {
 		c.Wake.Retries = 2
 	}))
 	addResident(t, h, "grok", &hub.Wake{Type: "webhook", URL: rx.URL})
-	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: "grok", Title: "a"})
+	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("grok"), Title: "a"})
 	var seqs []int64
-	for _, it := range h.Hub.Inbox("grok", 0, 100) {
+	for _, it := range h.Hub.Inbox(h.residentID("grok"), 0, 100) {
 		seqs = append(seqs, it.Seq)
 	}
-	_, _ = h.Hub.Ack("grok", seqs)
+	_, _ = h.Hub.Ack(h.residentID("grok"), seqs)
 	time.Sleep(150 * time.Millisecond)
 	if rx.count() != 0 {
 		t.Fatal("acked before the debounce: no wake expected")
 	}
-	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: "grok", Title: "b"})
+	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("grok"), Title: "b"})
 	until(t, func() bool { return rx.count() == 3 })
 	h.Waker.Idle()
 	if rx.count() != 3 {
 		t.Fatal("1 try + 2 retries on 503", rx.count())
 	}
-	if r, _ := h.Hub.Resident("grok"); r.LastWake.OK {
+	if r, _ := h.Hub.Resident(h.residentID("grok")); r.LastWake.OK {
 		t.Fatal("last wake must be a failure")
 	}
 	mu.Lock()
 	mode = 401
 	mu.Unlock()
-	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: "grok", Title: "c"})
+	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("grok"), Title: "c"})
 	until(t, func() bool { return rx.count() == 4 })
 	h.Waker.Idle()
 	if rx.count() != 4 {
@@ -186,7 +186,7 @@ func TestClaudeRoutineWake(t *testing.T) {
 	})
 	h := start(t, withWake(func(c *server.Config) { c.Wake.ClaudeAPIBase = rx.URL; c.Wake.MinInterval = gaps(0) }))
 	addResident(t, h, "claude", &hub.Wake{Type: "claude_routine", RoutineID: "trig_abc", Token: "sk-ant-oat01-x"})
-	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: "claude", Title: "Review PR"})
+	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("claude"), Title: "Review PR"})
 	until(t, func() bool { return rx.count() == 1 })
 	g := rx.all()[0]
 	if g.Path != "/v1/claude_code/routines/trig_abc/fire" || g.Header.Get("Authorization") != "Bearer sk-ant-oat01-x" || g.Header.Get("anthropic-version") == "" {
@@ -196,7 +196,7 @@ func TestClaudeRoutineWake(t *testing.T) {
 		t.Fatal(g.JSON)
 	}
 	until(t, func() bool {
-		r, _ := h.Hub.Resident("claude")
+		r, _ := h.Hub.Resident(h.residentID("claude"))
 		return r.LastWake != nil && r.LastWake.Detail == "session cse_1"
 	})
 }
@@ -219,8 +219,8 @@ func TestHcAndCommandWakes(t *testing.T) {
 	}))
 	addResident(t, h, "codex", &hub.Wake{Type: "hc", Terminal: "raccoon-sleipnir/t42"})
 	addResident(t, h, "mail", &hub.Wake{Type: "command", Argv: []string{"msmtp", "me@example.com"}})
-	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: "codex", Title: "Fix flaky test"})
-	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: "mail", Title: "Weekly summary"})
+	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("codex"), Title: "Fix flaky test"})
+	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("mail"), Title: "Weekly summary"})
 	until(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(calls) == 2 })
 	for _, c := range calls {
 		switch c.argv[0] {
@@ -246,15 +246,15 @@ func TestEventsAndNoneResidentsAreNotWoken(t *testing.T) {
 	}))
 	addResident(t, h, "dots", &hub.Wake{Type: "mcp_events"})
 	addResident(t, h, "gemini", &hub.Wake{Type: "none"})
-	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: "dots", Title: "x"})
-	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: "gemini", Title: "y"})
+	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("dots"), Title: "x"})
+	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("gemini"), Title: "y"})
 	time.Sleep(150 * time.Millisecond)
 	mu.Lock()
 	defer mu.Unlock()
 	if n != 0 {
 		t.Fatal("woken")
 	}
-	if r, _ := h.Hub.Resident("gemini"); r.LastWake != nil {
+	if r, _ := h.Hub.Resident(h.residentID("gemini")); r.LastWake != nil {
 		t.Fatal("none resident has a wake record")
 	}
 }

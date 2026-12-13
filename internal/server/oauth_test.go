@@ -234,7 +234,7 @@ func TestOAuthTokensActAsTheChosenResident(t *testing.T) {
 	}
 	access, refresh := tok["access_token"].(string), tok["refresh_token"].(string)
 
-	if who := structured(h.tool(access, "whoami", map[string]any{})); who["id"] != "dots" || who["kind"] != "oauth" {
+	if who := structured(h.tool(access, "whoami", map[string]any{})); who["id"] != h.residentID("dots") || who["kind"] != "oauth" {
 		t.Fatal(who)
 	}
 	if s, _ := exchange(t, h, form); s != 400 {
@@ -247,14 +247,14 @@ func TestOAuthTokensActAsTheChosenResident(t *testing.T) {
 	// Fresh grant to test refresh rotation.
 	p2 := newPKCE()
 	request, csrf = authorize(t, h, clientID, redirect, p2, nil)
-	loc = approveInBrowser(t, h, request, csrf, url.Values{"resident": {"dots"}})
+	loc = approveInBrowser(t, h, request, csrf, url.Values{"resident": {h.residentID("dots")}})
 	_, tok = exchange(t, h, url.Values{"grant_type": {"authorization_code"}, "client_id": {clientID}, "code": {loc.Query().Get("code")}, "redirect_uri": {redirect}, "code_verifier": {p2.verifier}})
 	refresh = tok["refresh_token"].(string)
 	s, next := exchange(t, h, url.Values{"grant_type": {"refresh_token"}, "client_id": {clientID}, "refresh_token": {refresh}})
 	if s != 200 || next["refresh_token"] == refresh {
 		t.Fatal("refresh must rotate", s, next)
 	}
-	if who := structured(h.tool(next["access_token"].(string), "whoami", map[string]any{})); who["id"] != "dots" {
+	if who := structured(h.tool(next["access_token"].(string), "whoami", map[string]any{})); who["id"] != h.residentID("dots") {
 		t.Fatal(who)
 	}
 	if s, _ := exchange(t, h, url.Values{"grant_type": {"refresh_token"}, "client_id": {clientID}, "refresh_token": {refresh}}); s != 400 {
@@ -366,7 +366,7 @@ func TestOAuthClientIDMetadataDocumentAndApprovalInHerdr(t *testing.T) {
 	request, _ := authorize(t, h, docURL, redirect, p, nil)
 
 	addResident(t, h, "claude", &hub.Wake{Type: "none"})
-	if s, out := h.owner("POST", "/api/connections/requests/"+request+"/approve", map[string]any{"resident": "claude"}); s != 200 {
+	if s, out := h.owner("POST", "/api/connections/requests/"+request+"/approve", map[string]any{"resident": h.residentID("claude")}); s != 200 {
 		t.Fatal(s, out)
 	}
 	res, err := noFollow.Get(h.PublicURL + "/oauth/authorize/continue?request=" + request)
@@ -379,7 +379,7 @@ func TestOAuthClientIDMetadataDocumentAndApprovalInHerdr(t *testing.T) {
 		t.Fatal(res.StatusCode, loc)
 	}
 	_, tok := exchange(t, h, url.Values{"grant_type": {"authorization_code"}, "client_id": {docURL}, "code": {loc.Query().Get("code")}, "redirect_uri": {redirect}, "code_verifier": {p.verifier}})
-	if who := structured(h.tool(tok["access_token"].(string), "whoami", map[string]any{})); who["id"] != "claude" {
+	if who := structured(h.tool(tok["access_token"].(string), "whoami", map[string]any{})); who["id"] != h.residentID("claude") {
 		t.Fatal(who)
 	}
 

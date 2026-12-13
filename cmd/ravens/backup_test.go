@@ -24,11 +24,11 @@ func TestBackupRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	_, token, err := s.Hub.AddResident(hub.ResidentInput{Name: "a"})
+	resident, token, err := s.Hub.AddResident(hub.ResidentInput{Name: "a"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Hub.Dispatch(hub.DispatchInput{To: "a", Title: "saved"}); err != nil {
+	if _, err := s.Hub.Dispatch(hub.DispatchInput{To: resident.ID, Title: "saved"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
@@ -66,7 +66,7 @@ func TestBackupRestore(t *testing.T) {
 	if err := run([]string{"restore", backup}); err == nil || !strings.Contains(err.Error(), "running") {
 		t.Fatalf("restore while running: %v", err)
 	}
-	if _, err := s.Hub.Dispatch(hub.DispatchInput{To: "a", Title: "after snapshot"}); err != nil {
+	if _, err := s.Hub.Dispatch(hub.DispatchInput{To: resident.ID, Title: "after snapshot"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {

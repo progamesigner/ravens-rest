@@ -172,3 +172,14 @@ func challengeEcho(g got) (int, any) {
 	}
 	return 200, map[string]any{}
 }
+
+func (h *harness) residentID(name string) string {
+	h.t.Helper()
+	for _, r := range h.Hub.Residents() {
+		if r.Name == name {
+			return r.ID
+		}
+	}
+	h.t.Fatalf("no resident named %q", name)
+	return ""
+}

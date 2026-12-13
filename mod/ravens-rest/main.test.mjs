@@ -97,3 +97,26 @@ for (const kind of ["task.waiting", "task.failed"]) {
     assert.deepEqual(v.calls, [["POST", "/tasks/T-1/status", { status: "cancelled" }]]);
   });
 }
+
+for (const mode of ["dispatch", "message"]) {
+  test(`${mode} keeps the removed id when a resident with the same name is added`, () => {
+    const v = view();
+    v.edit(mode);
+    v.state.residents = [{ id: "replacement", name: "First", wake: { type: "none" } }];
+    v.announce();
+    v.input.set_value("Hello");
+    v.submit(cx);
+    assert.deepEqual(v.calls, mode === "dispatch"
+      ? [["POST", "/tasks", { to: "first", title: "Hello", body: undefined }]]
+      : [["POST", "/residents/first/message", { text: "Hello" }]]);
+    assert.equal(v.name("replacement"), "First");
+  });
+}
+
+test("history shows the removed resident's name", () => {
+  const v = view();
+  v.state.residents = [{ id: "new-id", name: "New name", wake: { type: "none" } }];
+  v.state.residentNames = { first: "First", "new-id": "New name" };
+  assert.equal(v.name("first"), "First");
+  assert.equal(v.name("new-id"), "New name");
+});

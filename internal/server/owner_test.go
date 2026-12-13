@@ -45,7 +45,7 @@ func TestOwnerLoop(t *testing.T) {
 	if status != 201 || !strings.HasPrefix(token, "rr_") {
 		t.Fatal(status, add)
 	}
-	_, task := h.owner("POST", "/api/tasks", map[string]any{"to": "grok", "title": "Find flights"})
+	_, task := h.owner("POST", "/api/tasks", map[string]any{"to": h.residentID("grok"), "title": "Find flights"})
 	if s, _ := h.owner("POST", "/api/tasks", map[string]any{"to": "ghost", "title": "x"}); s != 404 {
 		t.Fatal(s)
 	}
@@ -128,5 +128,15 @@ func TestOwnerBodySizeLimit(t *testing.T) {
 				t.Fatal("oversized request created a resident")
 			}
 		})
+	}
+}
+
+func TestOwnerRejectsCallerSuppliedResidentID(t *testing.T) {
+	h := start(t)
+	if status, out := h.owner("POST", "/api/residents", map[string]any{"id": "chosen", "name": "Same"}); status != 400 || out["error"] != "invalid" {
+		t.Fatalf("caller id accepted: %d %v", status, out)
+	}
+	if len(h.Hub.Residents()) != 0 {
+		t.Fatal("invalid create added a resident")
 	}
 }
