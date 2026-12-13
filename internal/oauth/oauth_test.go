@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -303,5 +304,89 @@ func TestApproveAndDenyClaimTheSameRequest(t *testing.T) {
 		} else if !hub.IsCode(approveErr, "not_found") || denyErr != nil || !hub.IsCode(residentErr, "not_found") {
 			t.Fatalf("denied: approve=%v deny=%v resident=%v", approveErr, denyErr, residentErr)
 		}
+	}
+}
+
+func gateClock(t *testing.T, s *Server, call int) (<-chan struct{}, func()) {
+	t.Helper()
+	entered, resume := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(resume) }) }
+	t.Cleanup(release)
+	now := s.now()
+	calls := 0
+	s.nowFor = func() time.Time {
+		calls++
+		if calls == call {
+			close(entered)
+			<-resume
+		}
+		return now
+	}
+	return entered, release
+}
+
+func TestAuthenticateDoesNotRebindRemovedResident(t *testing.T) {
+	s, _ := testServer(t)
+	_, tokens := issueTokens(t, s)
+	entered, release := gateClock(t, s, 1)
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := s.Authenticate(httptest.NewRequest("GET", "https://hub.example/mcp", nil), tokens["access_token"])
+		done <- ok
+	}()
+	<-entered
+	if err := s.hub.RemoveResident("app"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.hub.AddResident(hub.ResidentInput{ID: "app", Name: "replacement"}); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if <-done {
+		t.Fatal("old access token authenticated as the replacement resident")
+	}
+}
+
+func TestApproveDoesNotGrantReplacementResident(t *testing.T) {
+	for _, existing := range []bool{true, false} {
+		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
+			s, _ := testServer(t)
+			_, _ = issueTokens(t, s)
+			req := *s.reqs["request"]
+			req.Status, req.redirect = "pending", ""
+			s.reqs["second"] = &req
+			resident, name := "app", ""
+			if !existing {
+				resident, name = "", "new-app"
+			}
+			entered, release := gateClock(t, s, 2)
+			done := make(chan error, 1)
+			go func() { done <- s.Approve("second", resident, name) }()
+			<-entered
+			if !existing {
+				resident = "new-app"
+			}
+			if err := s.hub.RemoveResident(resident); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := s.hub.AddResident(hub.ResidentInput{ID: resident, Name: "replacement"}); err != nil {
+				t.Fatal(err)
+			}
+			release()
+			if err := <-done; !hub.IsCode(err, "not_found") {
+				t.Errorf("approve removed resident: %v", err)
+			}
+			if req.Status != "pending" || req.redirect != "" {
+				t.Error("rejected approval issued a redirect")
+			}
+			grants, err := s.Grants()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(grants) != 1 || len(s.codes) != 0 {
+				t.Fatalf("rejected approval left grants=%d codes=%d", len(grants), len(s.codes))
+			}
+		})
 	}
 }

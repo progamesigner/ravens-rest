@@ -213,6 +213,14 @@ func (s *Server) Authenticate(r *http.Request, token string) (hub.Resident, bool
 		return hub.Resident{}, false
 	}
 	res, err := s.hub.Resident(resident)
+	if err != nil {
+		return hub.Resident{}, false
+	}
+	err = s.hub.WithLiveResident(res, func() error {
+		var valid int
+		return s.db.QueryRowContext(r.Context(), `SELECT 1 FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id WHERE t.hash = ? AND t.kind = 'access' AND g.resident = ? AND g.resource = ? AND t.expires_ms > ? AND g.revoked_ms IS NULL`,
+			hash(token), res.ID, resource, s.now().UnixMilli()).Scan(&valid)
+	})
 	return res, err == nil
 }
 
@@ -508,21 +516,26 @@ func (s *Server) Approve(id, resident, name string) error {
 	if req == nil || req.Status != "pending" || s.now().After(req.Expires) {
 		return &hub.Error{Code: "not_found", Message: "no pending connection " + id}
 	}
+	var res hub.Resident
+	var err error
 	if resident == "" {
 		if name == "" {
 			name = req.ClientName
 		}
-		r, _, err := s.hub.AddResident(hub.ResidentInput{Name: name, Kind: "oauth"})
-		if err != nil {
-			return err
-		}
-		resident = r.ID
-	} else if _, err := s.hub.Resident(resident); err != nil {
+		res, _, err = s.hub.AddResident(hub.ResidentInput{Name: name, Kind: "oauth"})
+	} else {
+		res, err = s.hub.Resident(resident)
+	}
+	if err != nil {
 		return err
 	}
 	grant := random("gr_", 12)
-	if _, err := s.db.Exec(`INSERT INTO oauth_grants (id, client_id, client_name, redirect_host, resident, resource, created_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		grant, req.ClientID, req.ClientName, req.RedirectHost, resident, req.resource, s.now().UnixMilli()); err != nil {
+	created := s.now().UnixMilli()
+	if err := s.hub.WithLiveResident(res, func() error {
+		_, err := s.db.Exec(`INSERT INTO oauth_grants (id, client_id, client_name, redirect_host, resident, resource, created_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			grant, req.ClientID, req.ClientName, req.RedirectHost, res.ID, req.resource, created)
+		return err
+	}); err != nil {
 		return err
 	}
 	code := random("rac_", 24)
