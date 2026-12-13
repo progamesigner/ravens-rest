@@ -46,7 +46,7 @@ There are two ways in, and both reach the same `https://<public host>/mcp`:
 
 Each new resident gets a generated UUID, including residents created through OAuth. IDs cannot be chosen or reused; removing a resident and adding the same name creates a separate identity with no access to the old inbox, tasks, approvals or connections. Existing IDs in event logs stay unchanged. Display names may repeat.
 
-The CLI accepts an ID or an exact, unique active display name for dispatch, resident commands and `connect approve -resident`. A duplicate name produces an error listing the matching IDs. For example, `ravens dispatch Grok "Find flights"` and `ravens resident token Grok` address the resident named Grok. The owner API takes IDs for existing residents and rejects an `id` when creating one.
+The CLI accepts an ID or an exact, unique active display name for dispatch, resident commands and `connect approve -resident`. IDs take precedence over names. If a display name matches a removed ID, use the active resident’s ID instead. A duplicate name produces an error listing the matching IDs. For example, `ravens dispatch Grok "Find flights"` and `ravens resident token Grok` address the resident named Grok. The owner API takes IDs for existing residents and rejects an `id` when creating one.
 
 Set a resident's wake with `ravens resident wake <id-or-name> '<json>'`, e.g. `{"type":"webhook","url":"<routine POST URL>","bearer":"<routine key>"}`.
 

@@ -35,7 +35,7 @@ const usage = `usage:
   ravens answer <Q-n> <answer>
   ravens decide <A-n> approve|deny
   ravens connections
-  ravens connect approve <request> [-resident id | -name name]
+  ravens connect approve <request> [-resident id-or-name | -name name]
   ravens connect deny <request>
   ravens connect revoke <grant>
 
@@ -343,7 +343,8 @@ func resolveResident(value string) (string, error) {
 		return "", err
 	}
 	var state struct {
-		Residents []struct {
+		ResidentNames map[string]string `json:"residentNames"`
+		Residents     []struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
 		} `json:"residents"`
@@ -360,6 +361,9 @@ func resolveResident(value string) (string, error) {
 		if r.Name == value {
 			matches = append(matches, r.ID)
 		}
+	}
+	if _, known := state.ResidentNames[value]; known {
+		return "", fmt.Errorf("resident id %q was removed; use an active resident id", value)
 	}
 	if len(matches) == 1 {
 		return matches[0], nil

@@ -100,12 +100,20 @@ func TestOwnerTokenEnvironment(t *testing.T) {
 }
 
 func TestCLIResidentSelection(t *testing.T) {
-	residents := []map[string]string{{"id": "id-a", "name": "Same"}, {"id": "id-b", "name": "Same"}, {"id": "id-c", "name": "Unique"}}
+	residents := []map[string]string{
+		{"id": "id-a", "name": "Same"},
+		{"id": "id-b", "name": "Same"},
+		{"id": "id-c", "name": "Unique"},
+		{"id": "id-d", "name": "retired"},
+	}
 	var method, path string
 	var body map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/state" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"residents": residents})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"residents":     residents,
+				"residentNames": map[string]string{"retired": "Former", "id-d": "retired"},
+			})
 			return
 		}
 		method, path = r.Method, r.URL.Path
@@ -116,6 +124,7 @@ func TestCLIResidentSelection(t *testing.T) {
 	t.Setenv("RAVENS_OWNER_URL", srv.URL)
 	t.Setenv("RAVENS_OWNER_TOKEN", "test")
 	for _, tc := range []struct{ value, want, message string }{
+		{"retired", "", "removed"}, {"id-d", "id-d", ""},
 		{"id-a", "id-a", ""}, {"Unique", "id-c", ""}, {"Same", "", "id-a, id-b"}, {"missing", "", "Unique (id-c)"},
 	} {
 		id, err := resolveResident(tc.value)
