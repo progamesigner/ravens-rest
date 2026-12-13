@@ -96,7 +96,7 @@ func (a *API) Routes(mux *http.ServeMux) {
 			if err != nil {
 				var he *hub.Error
 				if errors.As(err, &he) {
-					codes := map[string]int{"not_found": 404, "conflict": 409, "forbidden": 403, "expired": 410}
+					codes := map[string]int{"not_found": 404, "conflict": 409, "forbidden": 403, "expired": 410, "too_large": 413}
 					status := codes[he.Code]
 					if status == 0 {
 						status = http.StatusBadRequest
@@ -239,9 +239,12 @@ func (a *API) Routes(mux *http.ServeMux) {
 
 func body[T any](r *http.Request) (T, error) {
 	var v T
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
 	if err != nil {
 		return v, err
+	}
+	if len(raw) > 1<<20 {
+		return v, &hub.Error{Code: "too_large", Message: "body exceeds 1 MiB"}
 	}
 	if len(strings.TrimSpace(string(raw))) == 0 {
 		return v, nil

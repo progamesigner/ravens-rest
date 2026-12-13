@@ -82,7 +82,7 @@ func run(args []string) error {
 		}
 		return restore(context.Background(), dataDir(), rest[0])
 	case "owner-token":
-		t, err := server.OwnerToken(dataDir())
+		t, err := ownerToken()
 		if err == nil {
 			fmt.Println(t)
 		}
@@ -148,7 +148,7 @@ func serve(args []string) error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	s, err := server.Start(ctx, server.Config{DataDir: dataDir(), PublicAddr: *public, OwnerAddr: *ownerAddr, PublicURL: *publicURL, Log: log})
+	s, err := server.Start(ctx, server.Config{DataDir: dataDir(), PublicAddr: *public, OwnerAddr: *ownerAddr, PublicURL: *publicURL, OwnerToken: os.Getenv("RAVENS_OWNER_TOKEN"), Log: log})
 	if err != nil {
 		return err
 	}
@@ -224,14 +224,17 @@ func connect(args []string) error {
 	return errors.New("connect approve|deny|revoke <id>")
 }
 
+func ownerToken() (string, error) {
+	if token := os.Getenv("RAVENS_OWNER_TOKEN"); token != "" {
+		return token, nil
+	}
+	return server.OwnerToken(dataDir())
+}
+
 func call(method, path string, in any) error {
-	token := os.Getenv("RAVENS_OWNER_TOKEN")
-	if token == "" {
-		t, err := server.OwnerToken(dataDir())
-		if err != nil {
-			return err
-		}
-		token = t
+	token, err := ownerToken()
+	if err != nil {
+		return err
 	}
 	var body io.Reader
 	if in != nil {
