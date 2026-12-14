@@ -28,14 +28,14 @@ const usage = `usage:
   ravens owner-token
   ravens state
   ravens resident add <name> [-kind grok_bot] [-wake '{"type":"webhook","url":"…","bearer":"…"}']
-  ravens resident wake <id> '<wake json>'
-  ravens resident token <id>
-  ravens resident rm <id>
-  ravens dispatch <resident> <title> [-body text]
+  ravens resident wake <id-or-name> '<wake json>'
+  ravens resident token <id-or-name>
+  ravens resident rm <id-or-name>
+  ravens dispatch <id-or-name> <title> [-body text]
   ravens answer <Q-n> <answer>
   ravens decide <A-n> approve|deny
   ravens connections
-  ravens connect approve <request> [-resident id | -name name]
+  ravens connect approve <request> [-resident id-or-name | -name name]
   ravens connect deny <request>
   ravens connect revoke <grant>
 
@@ -98,7 +98,11 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		return call("POST", "/api/tasks", map[string]string{"to": pos[0], "title": pos[1], "body": *body})
+		id, err := resolveResident(pos[0])
+		if err != nil {
+			return err
+		}
+		return call("POST", "/api/tasks", map[string]string{"to": id, "title": pos[1], "body": *body})
 	case "answer":
 		if len(rest) < 2 {
 			return errors.New("answer <Q-n> <answer>")
@@ -161,6 +165,14 @@ func resident(args []string) error {
 	if len(args) == 0 {
 		return errors.New("resident add|wake|token|rm")
 	}
+	if args[0] != "add" && len(args) >= 2 {
+		id, err := resolveResident(args[1])
+		if err != nil {
+			return err
+		}
+		args = append([]string(nil), args...)
+		args[1] = id
+	}
 	switch args[0] {
 	case "add":
 		fs := flag.NewFlagSet("resident add", flag.ContinueOnError)
@@ -181,7 +193,7 @@ func resident(args []string) error {
 		return call("POST", "/api/residents", in)
 	case "wake":
 		if len(args) != 3 {
-			return errors.New("resident wake <id> '<wake json>'")
+			return errors.New("resident wake <id-or-name> '<wake json>'")
 		}
 		var w any
 		if err := json.Unmarshal([]byte(args[2]), &w); err != nil {
@@ -190,12 +202,12 @@ func resident(args []string) error {
 		return call("PATCH", "/api/residents/"+args[1], map[string]any{"wake": w})
 	case "token":
 		if len(args) != 2 {
-			return errors.New("resident token <id>")
+			return errors.New("resident token <id-or-name>")
 		}
 		return call("POST", "/api/residents/"+args[1]+"/token", nil)
 	case "rm":
 		if len(args) != 2 {
-			return errors.New("resident rm <id>")
+			return errors.New("resident rm <id-or-name>")
 		}
 		return call("DELETE", "/api/residents/"+args[1], nil)
 	}
@@ -215,6 +227,13 @@ func connect(args []string) error {
 		if err != nil {
 			return err
 		}
+		if *res != "" {
+			id, err := resolveResident(*res)
+			if err != nil {
+				return err
+			}
+			*res = id
+		}
 		return call("POST", "/api/connections/requests/"+pos[0]+"/approve", map[string]string{"resident": *res, "name": *name})
 	case "deny":
 		return call("POST", "/api/connections/requests/"+args[1]+"/deny", nil)
@@ -231,10 +250,10 @@ func ownerToken() (string, error) {
 	return server.OwnerToken(dataDir())
 }
 
-func call(method, path string, in any) error {
+func request(method, path string, in any) ([]byte, error) {
 	token, err := ownerToken()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var body io.Reader
 	if in != nil {
@@ -243,13 +262,13 @@ func call(method, path string, in any) error {
 	}
 	req, err := http.NewRequest(method, env("RAVENS_OWNER_URL", "http://127.0.0.1:7842")+path, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer res.Body.Close()
 	raw, _ := io.ReadAll(res.Body)
@@ -258,8 +277,99 @@ func call(method, path string, in any) error {
 		raw = pretty.Bytes()
 	}
 	if res.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d: %s", res.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, fmt.Errorf("HTTP %d: %s", res.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return raw, nil
+}
+
+func call(method, path string, in any) error {
+	raw, err := request(method, path, in)
+	if err != nil {
+		return err
+	}
+	if path == "/api/state" || path == "/api/connections" {
+		stateRaw := raw
+		if path != "/api/state" {
+			stateRaw, err = request("GET", "/api/state", nil)
+			if err != nil {
+				return err
+			}
+		}
+		var state struct {
+			ResidentNames map[string]string `json:"residentNames"`
+		}
+		if err := json.Unmarshal(stateRaw, &state); err != nil {
+			return err
+		}
+		var out any
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&out); err != nil {
+			return err
+		}
+		addResidentNames(out, state.ResidentNames)
+		raw, err = json.MarshalIndent(out, "", "  ")
+		if err != nil {
+			return err
+		}
 	}
 	fmt.Println(strings.TrimSpace(string(raw)))
 	return nil
+}
+
+func addResidentNames(value any, names map[string]string) {
+	switch v := value.(type) {
+	case []any:
+		for _, item := range v {
+			addResidentNames(item, names)
+		}
+	case map[string]any:
+		for _, field := range []string{"from", "to", "resident"} {
+			if id, ok := v[field].(string); ok {
+				if name, ok := names[id]; ok {
+					v[field+"Name"] = name
+				}
+			}
+		}
+		for _, item := range v {
+			addResidentNames(item, names)
+		}
+	}
+}
+
+func resolveResident(value string) (string, error) {
+	raw, err := request("GET", "/api/state", nil)
+	if err != nil {
+		return "", err
+	}
+	var state struct {
+		ResidentNames map[string]string `json:"residentNames"`
+		Residents     []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"residents"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return "", err
+	}
+	var matches, available []string
+	for _, r := range state.Residents {
+		if r.ID == value {
+			return r.ID, nil
+		}
+		available = append(available, fmt.Sprintf("%s (%s)", r.Name, r.ID))
+		if r.Name == value {
+			matches = append(matches, r.ID)
+		}
+	}
+	if _, known := state.ResidentNames[value]; known {
+		return "", fmt.Errorf("resident id %q was removed; use an active resident id", value)
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) > 1 {
+		return "", fmt.Errorf("resident name %q matches: %s; use an id", value, strings.Join(matches, ", "))
+	}
+	return "", fmt.Errorf("no resident %q; active residents: %s", value, strings.Join(available, ", "))
 }

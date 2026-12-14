@@ -7,7 +7,7 @@ assistants ──MCP (public HTTPS)──▶ ravens daemon ◀──owner API (p
                  ◀── wake: webhook · Claude routine · MCP Events · hc · command
 ```
 
-Go 1.27.5. The only dependency is the pure-Go SQLite driver, so the binary builds with `CGO_ENABLED=0`.
+Go 1.27.5. The SQLite driver is pure Go, so the binary builds with `CGO_ENABLED=0`.
 
 ## Run
 
@@ -32,7 +32,7 @@ Stop the daemon before `ravens restore /safe/path/ravens.db`. Restore takes the 
 There are two ways in, and both reach the same `https://<public host>/mcp`:
 
 - **OAuth 2.1.** Add the server URL in the assistant and pick OAuth. The assistant finds the authorization server by itself, through dynamic client registration or a client ID metadata document. A consent page opens in your browser. Approve it there with the owner token, or in Herdr (`a` makes a new resident, `s` connects the client as the selected resident) or with `ravens connect approve <request>`. Access tokens last an hour. Refresh tokens rotate on every use, and a reused one revokes the whole connection. `ravens connections` lists connections and `ravens connect revoke <grant>` ends one.
-- **Resident token.** `ravens resident add grok -kind grok_bot` prints a token (`rr_…`) once. Send it as `Authorization: Bearer rr_…`, or for clients that can't set headers put it in the URL: `https://<host>/mcp/rr_…`.
+- **Resident token.** `ravens resident add Grok -kind grok_bot` prints a token (`rr_…`) once. Send it as `Authorization: Bearer rr_…`, or for clients that can't set headers put it in the URL: `https://<host>/mcp/rr_…`.
 
 | Assistant | Connect with | Wake |
 |---|---|---|
@@ -44,9 +44,13 @@ There are two ways in, and both reach the same `https://<public host>/mcp`:
 | Local agents (Codex, Claude Code in a terminal) | resident token | `hc` with `{"terminal":"<machine>/<terminal>"}` |
 | Anything with an email inbox | — | `command`, e.g. `{"argv":["msmtp","agent@example.com"]}` (the wake text arrives on stdin) |
 
-Set a resident's wake with `ravens resident wake <id> '<json>'`, e.g. `{"type":"webhook","url":"<routine POST URL>","bearer":"<routine key>"}`.
+Each new resident gets a generated UUID, including residents created through OAuth. IDs cannot be chosen or reused; removing a resident and adding the same name creates a separate identity with no access to the old inbox, tasks, approvals or connections. Existing IDs in event logs stay unchanged. Display names may repeat.
 
-A token in the URL ends up in tunnel and proxy logs. Use OAuth or the header wherever the client supports it, and rotate a leaked token with `ravens resident token <id>`.
+The CLI accepts an ID or an exact, unique active display name for dispatch, resident commands and `connect approve -resident`. IDs take precedence over names. If a display name matches a removed ID, use the active resident’s ID instead. A duplicate name produces an error listing the matching IDs. For example, `ravens dispatch Grok "Find flights"` and `ravens resident token Grok` address the resident named Grok. The owner API takes IDs for existing residents and rejects an `id` when creating one.
+
+Set a resident's wake with `ravens resident wake <id-or-name> '<json>'`, e.g. `{"type":"webhook","url":"<routine POST URL>","bearer":"<routine key>"}`.
+
+A token in the URL ends up in tunnel and proxy logs. Use OAuth or the header wherever the client supports it, and rotate a leaked token with `ravens resident token <id-or-name>`.
 
 Wakes are batched (one per burst) and spaced to each provider's limit: Grok routines 200/h, Claude routines 30/h.
 

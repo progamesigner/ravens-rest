@@ -129,6 +129,10 @@ type receiver struct {
 func newReceiver(t *testing.T, reply func(g got) (int, any)) *receiver {
 	rx := &receiver{}
 	rx.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
 		g := got{Header: r.Header.Clone(), Body: body, Path: r.URL.Path}
 		_ = json.Unmarshal(body, &g.JSON)
@@ -171,4 +175,15 @@ func challengeEcho(g got) (int, any) {
 		return 200, map[string]any{"challenge": g.JSON["challenge"]}
 	}
 	return 200, map[string]any{}
+}
+
+func (h *harness) residentID(name string) string {
+	h.t.Helper()
+	for _, r := range h.Hub.Residents() {
+		if r.Name == name {
+			return r.ID
+		}
+	}
+	h.t.Fatalf("no resident named %q", name)
+	return ""
 }

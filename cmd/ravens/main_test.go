@@ -2,6 +2,9 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
@@ -93,5 +96,83 @@ func TestOwnerTokenEnvironment(t *testing.T) {
 				t.Fatal("override changed stored token", err)
 			}
 		})
+	}
+}
+
+func TestCLIResidentSelection(t *testing.T) {
+	residents := []map[string]string{
+		{"id": "id-a", "name": "Same"},
+		{"id": "id-b", "name": "Same"},
+		{"id": "id-c", "name": "Unique"},
+		{"id": "id-d", "name": "retired"},
+	}
+	var method, path string
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/state" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"residents":     residents,
+				"residentNames": map[string]string{"retired": "Former", "id-d": "retired"},
+			})
+			return
+		}
+		method, path = r.Method, r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+	t.Setenv("RAVENS_OWNER_URL", srv.URL)
+	t.Setenv("RAVENS_OWNER_TOKEN", "test")
+	for _, tc := range []struct{ value, want, message string }{
+		{"retired", "", "removed"}, {"id-d", "id-d", ""},
+		{"id-a", "id-a", ""}, {"Unique", "id-c", ""}, {"Same", "", "id-a, id-b"}, {"missing", "", "Unique (id-c)"},
+	} {
+		id, err := resolveResident(tc.value)
+		if id != tc.want || (tc.message == "" && err != nil) || (tc.message != "" && (err == nil || !strings.Contains(err.Error(), tc.message))) {
+			t.Fatalf("resolve %q: %q %v", tc.value, id, err)
+		}
+	}
+	for _, tc := range []struct {
+		args                []string
+		method, path, field string
+	}{
+		{[]string{"dispatch", "Unique", "Task"}, "POST", "/api/tasks", "to"},
+		{[]string{"resident", "wake", "Unique", "{\"type\":\"none\"}"}, "PATCH", "/api/residents/id-c", ""},
+		{[]string{"resident", "token", "Unique"}, "POST", "/api/residents/id-c/token", ""},
+		{[]string{"resident", "rm", "Unique"}, "DELETE", "/api/residents/id-c", ""},
+		{[]string{"connect", "approve", "request", "-resident", "Unique"}, "POST", "/api/connections/requests/request/approve", "resident"},
+		{[]string{"resident", "add", "Same"}, "POST", "/api/residents", "name"},
+	} {
+		body = nil
+		if err := run(tc.args); err != nil {
+			t.Fatalf("%v: %v", tc.args, err)
+		}
+		if method != tc.method || path != tc.path {
+			t.Fatalf("%v: %s %s", tc.args, method, path)
+		}
+		if tc.field != "" {
+			want := "id-c"
+			if tc.field == "name" {
+				want = "Same"
+				if _, ok := body["id"]; ok {
+					t.Fatal("CLI supplied a resident id")
+				}
+			}
+			if body[tc.field] != want {
+				t.Fatalf("%v: %+v", tc.args, body)
+			}
+		}
+	}
+	if err := run([]string{"resident", "add", "Same", "-id", "chosen"}); err == nil {
+		t.Fatal("CLI accepted caller id")
+	}
+}
+
+func TestCLIShowsResidentNamesInReferences(t *testing.T) {
+	state := map[string]any{"tasks": []any{map[string]any{"to": "old-id", "from": "new-id"}}}
+	addResidentNames(state, map[string]string{"old-id": "Old name", "new-id": "New name"})
+	task := state["tasks"].([]any)[0].(map[string]any)
+	if task["toName"] != "Old name" || task["fromName"] != "New name" || task["to"] != "old-id" {
+		t.Fatal(task)
 	}
 }

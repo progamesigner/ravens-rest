@@ -68,8 +68,8 @@ func TestEventsSubscribeDeliverRetryIsolateUnsubscribe(t *testing.T) {
 		t.Fatal("refresh must keep the id and not re-verify")
 	}
 
-	task, _ := h.Hub.Dispatch(hub.DispatchInput{To: "dots", Title: "Check the board"})
-	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: "grok", Title: "not for dots"})
+	task, _ := h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("dots"), Title: "Check the board"})
+	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("grok"), Title: "not for dots"})
 	h.Events.Settle()
 	var ev *got
 	for _, g := range rx.all() {
@@ -90,8 +90,14 @@ func TestEventsSubscribeDeliverRetryIsolateUnsubscribe(t *testing.T) {
 	}
 
 	failures.Store(2)
+	// A probe must not consume a simulated webhook failure.
+	probe, err := http.Get(rx.URL + "/hook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = probe.Body.Close()
 	before := len(h.Events.Deliveries())
-	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: "dots", Title: "retry me"})
+	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("dots"), Title: "retry me"})
 	h.Events.Settle()
 	var statuses []int
 	for _, d := range h.Events.Deliveries()[before:] {
@@ -100,7 +106,7 @@ func TestEventsSubscribeDeliverRetryIsolateUnsubscribe(t *testing.T) {
 	if !reflect.DeepEqual(statuses, []int{503, 503, 200}) {
 		t.Fatal(statuses)
 	}
-	until(t, func() bool { r, _ := h.Hub.Resident("dots"); return r.LastWake != nil && r.LastWake.OK })
+	until(t, func() bool { r, _ := h.Hub.Resident(h.residentID("dots")); return r.LastWake != nil && r.LastWake.OK })
 
 	poll := h.rpc(token, "events/poll", map[string]any{"name": "inbox.message", "cursor": "0"}, "Mcp-Name", "inbox.message").Body["result"].(map[string]any)
 	if evs := poll["events"].([]any); len(evs) != 2 || evs[0].(map[string]any)["name"] != "inbox.message" {
@@ -109,7 +115,7 @@ func TestEventsSubscribeDeliverRetryIsolateUnsubscribe(t *testing.T) {
 
 	h.rpc(token, "events/unsubscribe", map[string]any{"name": "inbox.message", "delivery": map[string]any{"url": delivery["url"]}}, "Mcp-Name", "inbox.message")
 	n := rx.count()
-	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: "dots", Title: "after unsubscribe"})
+	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("dots"), Title: "after unsubscribe"})
 	h.Events.Settle()
 	if rx.count() != n {
 		t.Fatal("delivered after unsubscribe")
@@ -145,7 +151,7 @@ func TestExpiredSubscriptionsAreNotDelivered(t *testing.T) {
 	if _, err := db.ExecContext(context.Background(), `UPDATE event_subs SET expires_ms = ?`, time.Now().Add(-time.Second).UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: "dots", Title: "x"})
+	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("dots"), Title: "x"})
 	h.Events.Settle()
 	if rx.count() != 1 {
 		t.Fatal("only the verification may arrive", rx.count())
@@ -162,9 +168,9 @@ func TestGoneUnsubscribes(t *testing.T) {
 		return http.StatusGone, map[string]any{}
 	})
 	h.rpc(token, "events/subscribe", map[string]any{"name": "inbox.message", "delivery": map[string]any{"mode": "webhook", "url": rx.URL, "secret": secret(t)}})
-	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: "dots", Title: "x"})
+	_, _ = h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("dots"), Title: "x"})
 	h.Events.Settle()
-	if h.Events.Subscribed("dots") {
+	if h.Events.Subscribed(h.residentID("dots")) {
 		t.Fatal("410 must end the subscription")
 	}
 	if rx.count() != 2 {

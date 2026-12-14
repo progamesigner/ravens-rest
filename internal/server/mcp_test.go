@@ -85,7 +85,7 @@ func TestTokenInPathForNoAuthClients(t *testing.T) {
 		return res.StatusCode, out
 	}
 	status, out := call("/mcp/" + token)
-	if status != 200 || out["result"].(map[string]any)["structuredContent"].(map[string]any)["id"] != "dots" {
+	if status != 200 || out["result"].(map[string]any)["structuredContent"].(map[string]any)["id"] != h.residentID("dots") {
 		t.Fatal(status, out)
 	}
 	if s, _ := call("/mcp/rr_wrong"); s != 401 {
@@ -107,7 +107,7 @@ func TestResidentWorksATaskThroughTools(t *testing.T) {
 	if !reflect.DeepEqual(names, want) {
 		t.Fatal(names)
 	}
-	task, _ := h.Hub.Dispatch(hub.DispatchInput{To: "grok", Title: "Draft a reply", Body: "to Alice"})
+	task, _ := h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("grok"), Title: "Draft a reply", Body: "to Alice"})
 	inbox := structured(h.tool(token, "inbox", map[string]any{}))
 	item := inbox["items"].([]any)[0].(map[string]any)
 	if item["taskId"] != task.ID {
@@ -136,7 +136,7 @@ func TestResidentWorksATaskThroughTools(t *testing.T) {
 	if errRes["isError"] != true || !strings.Contains(errRes["content"].([]any)[0].(map[string]any)["text"].(string), "conflict") {
 		t.Fatal(errRes)
 	}
-	if who := structured(h.tool(token, "whoami", map[string]any{})); who["id"] != "grok" {
+	if who := structured(h.tool(token, "whoami", map[string]any{})); who["id"] != h.residentID("grok") {
 		t.Fatal(who)
 	}
 }
@@ -144,7 +144,7 @@ func TestResidentWorksATaskThroughTools(t *testing.T) {
 func TestFreshSessionRecoversTaskContext(t *testing.T) {
 	h := start(t)
 	token := addResident(t, h, "grok", nil)
-	task, _ := h.Hub.Dispatch(hub.DispatchInput{To: "grok", Title: "Write a haiku"})
+	task, _ := h.Hub.Dispatch(hub.DispatchInput{To: h.residentID("grok"), Title: "Write a haiku"})
 	h.tool(token, "task_update", map[string]any{"taskId": task.ID, "status": "completed", "result": "Black wings turn home"})
 	q := structured(h.tool(token, "ask_owner", map[string]any{"text": "Post it?", "options": []string{"yes", "no"}, "taskId": task.ID}))
 	_, _ = h.Hub.AnswerQuestion(q["id"].(string), "yes")

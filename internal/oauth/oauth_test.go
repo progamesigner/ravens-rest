@@ -90,12 +90,13 @@ func tokenRequest(s *Server, f url.Values) *httptest.ResponseRecorder {
 func TestRemovedResidentDoesNotRecoverConnections(t *testing.T) {
 	s, _ := testServer(t)
 	f, tokens := issueTokens(t, s)
-	mustExec(t, s, `INSERT INTO event_subs VALUES ('sub', 'app', 'app', 'https://app.example/events', 'secret', ?)`, s.now().Add(time.Hour).UnixMilli())
-	mustExec(t, s, `INSERT INTO verified_callbacks VALUES ('app', 'https://app.example/events', ?)`, s.now().UnixMilli())
-	if err := s.hub.RemoveResident("app"); err != nil {
+	original := s.hub.Residents()[0].ID
+	mustExec(t, s, `INSERT INTO event_subs VALUES ('sub', ?, 'app', 'https://app.example/events', 'secret', ?)`, original, s.now().Add(time.Hour).UnixMilli())
+	mustExec(t, s, `INSERT INTO verified_callbacks VALUES (?, 'https://app.example/events', ?)`, original, s.now().UnixMilli())
+	if err := s.hub.RemoveResident(original); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.hub.AddResident(hub.ResidentInput{ID: "app", Name: "replacement"}); err != nil {
+	if _, _, err := s.hub.AddResident(hub.ResidentInput{Name: "app"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := s.Authenticate(httptest.NewRequest("GET", "https://hub.example/mcp", nil), tokens["access_token"]); ok {
@@ -106,7 +107,7 @@ func TestRemovedResidentDoesNotRecoverConnections(t *testing.T) {
 	}
 	for _, table := range []string{"event_subs", "verified_callbacks"} {
 		var n int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM ` + table + ` WHERE resident = 'app'`).Scan(&n); err != nil {
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE resident = ?`, original).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		if n != 0 {
@@ -296,7 +297,12 @@ func TestApproveAndDenyClaimTheSameRequest(t *testing.T) {
 		go func() { <-start; denied <- s.Deny(name) }()
 		close(start)
 		approveErr, denyErr := <-approved, <-denied
-		_, residentErr := s.hub.Resident(name)
+		var residentErr error = &hub.Error{Code: "not_found"}
+		for _, r := range s.hub.Residents() {
+			if r.Name == name {
+				residentErr = nil
+			}
+		}
 		if approveErr == nil {
 			if !hub.IsCode(denyErr, "not_found") || residentErr != nil {
 				t.Fatalf("approved: deny=%v resident=%v", denyErr, residentErr)
@@ -329,6 +335,7 @@ func gateClock(t *testing.T, s *Server, call int) (<-chan struct{}, func()) {
 func TestAuthenticateDoesNotRebindRemovedResident(t *testing.T) {
 	s, _ := testServer(t)
 	_, tokens := issueTokens(t, s)
+	original := s.hub.Residents()[0].ID
 	entered, release := gateClock(t, s, 1)
 	done := make(chan bool, 1)
 	go func() {
@@ -336,10 +343,10 @@ func TestAuthenticateDoesNotRebindRemovedResident(t *testing.T) {
 		done <- ok
 	}()
 	<-entered
-	if err := s.hub.RemoveResident("app"); err != nil {
+	if err := s.hub.RemoveResident(original); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.hub.AddResident(hub.ResidentInput{ID: "app", Name: "replacement"}); err != nil {
+	if _, _, err := s.hub.AddResident(hub.ResidentInput{Name: "app"}); err != nil {
 		t.Fatal(err)
 	}
 	release()
@@ -356,7 +363,7 @@ func TestApproveDoesNotGrantReplacementResident(t *testing.T) {
 			req := *s.reqs["request"]
 			req.Status, req.redirect = "pending", ""
 			s.reqs["second"] = &req
-			resident, name := "app", ""
+			resident, name := s.hub.Residents()[0].ID, ""
 			if !existing {
 				resident, name = "", "new-app"
 			}
@@ -365,19 +372,26 @@ func TestApproveDoesNotGrantReplacementResident(t *testing.T) {
 			go func() { done <- s.Approve("second", resident, name) }()
 			<-entered
 			if !existing {
-				resident = "new-app"
+				for _, r := range s.hub.Residents() {
+					if r.Name == "new-app" {
+						resident = r.ID
+					}
+				}
 			}
+			old, _ := s.hub.Resident(resident)
+			nameOfResident := old.Name
 			if err := s.hub.RemoveResident(resident); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := s.hub.AddResident(hub.ResidentInput{ID: resident, Name: "replacement"}); err != nil {
+			replacement, _, err := s.hub.AddResident(hub.ResidentInput{Name: nameOfResident})
+			if err != nil {
 				t.Fatal(err)
 			}
 			release()
 			if err := <-done; !hub.IsCode(err, "not_found") {
 				t.Errorf("approve removed resident: %v", err)
 			}
-			if replacement, err := s.hub.Resident(resident); err != nil || replacement.Name != "replacement" {
+			if replacement, err := s.hub.Resident(replacement.ID); err != nil || replacement.Name != nameOfResident {
 				t.Fatalf("replacement resident lost: %+v, %v", replacement, err)
 			}
 			if req.Status != "pending" || req.redirect != "" {
@@ -404,16 +418,16 @@ func TestApproveGrantFailureCleansUpOnlyNewResident(t *testing.T) {
 			s.reqs["second"] = &req
 			resident, name := "", "new-app"
 			if existing {
-				resident, name = "app", ""
+				resident, name = s.hub.Residents()[0].ID, ""
 			}
 			mustExec(t, s, `CREATE TRIGGER fail_grant BEFORE INSERT ON oauth_grants BEGIN SELECT RAISE(FAIL, 'simulated grant write failure'); END`)
 			if err := s.Approve("second", resident, name); err == nil || !strings.Contains(err.Error(), "simulated grant write failure") {
 				t.Fatalf("approve grant failure: %v", err)
 			}
-			if _, err := s.hub.Resident("new-app"); !hub.IsCode(err, "not_found") {
-				t.Fatalf("failed approval left a new resident: %v", err)
+			if len(s.hub.Residents()) != 1 {
+				t.Fatal("failed approval left a new resident")
 			}
-			if _, err := s.hub.Resident("app"); err != nil {
+			if _, err := s.hub.Resident(s.hub.Residents()[0].ID); err != nil {
 				t.Fatalf("failed approval removed existing resident: %v", err)
 			}
 			grants, err := s.Grants()
@@ -431,5 +445,24 @@ func TestApproveGrantFailureCleansUpOnlyNewResident(t *testing.T) {
 				t.Fatalf("retry status: %s", req.Status)
 			}
 		})
+	}
+}
+
+func TestApproveGeneratesNewIDForSameName(t *testing.T) {
+	s, _ := testServer(t)
+	_, _ = issueTokens(t, s)
+	old := s.hub.Residents()[0]
+	if err := s.hub.RemoveResident(old.ID); err != nil {
+		t.Fatal(err)
+	}
+	req := *s.reqs["request"]
+	req.Status, req.redirect = "pending", ""
+	s.reqs["second"] = &req
+	if err := s.Approve("second", "", old.Name); err != nil {
+		t.Fatal(err)
+	}
+	residents := s.hub.Residents()
+	if len(residents) != 1 || residents[0].ID == old.ID || residents[0].Name != old.Name {
+		t.Fatalf("OAuth replacement: %+v", residents)
 	}
 }

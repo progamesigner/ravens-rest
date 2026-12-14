@@ -84,7 +84,7 @@ export default class RavensRest extends View {
     this.resident = Math.min(this.resident, Math.max(this.state.residents.length - 1, 0));
   }
 
-  name(id) { return this.state?.residents.find((r) => r.id === id)?.name ?? id; }
+  name(id) { return this.state?.residents.find((r) => r.id === id)?.name ?? this.state?.residentNames?.[id] ?? id; }
   selectedResident() { return this.state?.residents[this.resident]; }
   selectedItem() { return this.state?.needsYou[this.item]; }
 

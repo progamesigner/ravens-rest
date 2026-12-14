@@ -73,14 +73,16 @@ func TestOldAuthenticatedRequestCannotUseReplacementResident(t *testing.T) {
 				close(done)
 			}()
 			<-body.entered
+			original, _ := h.Hub.Authenticate(token)
 			defer func() { close(body.release); <-done }()
-			if err := h.Hub.RemoveResident("agent"); err != nil {
+			if err := h.Hub.RemoveResident(original.ID); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := h.Hub.AddResident(hub.ResidentInput{Name: "agent"}); err != nil {
+			replacement, _, err := h.Hub.AddResident(hub.ResidentInput{Name: "agent"})
+			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := h.Hub.MessageResident("agent", "replacement private message", ""); err != nil {
+			if _, err := h.Hub.MessageResident(replacement.ID, "replacement private message", ""); err != nil {
 				t.Fatal(err)
 			}
 			seq := h.Hub.Seq()
