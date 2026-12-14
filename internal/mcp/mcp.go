@@ -104,6 +104,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(http.StatusBadRequest, jsonrpc.Response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: jsonrpc.Errorf(jsonrpc.InvalidRequest, "invalid request", nil)})
 		return
 	}
+	h.logRequest(r, me, req)
 	if slices.Contains(routed, req.Method) && r.Header.Get("Mcp-Name") != "" {
 		var p struct {
 			Name string `json:"name"`
@@ -125,6 +126,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	result, rpcErr := h.call(r, me, req)
 	resp := jsonrpc.Response{JSONRPC: "2.0", ID: req.ID, Result: result, Error: rpcErr}
 	reply(http.StatusOK, resp)
+}
+
+// logRequest records which methods a client calls, to see how it negotiates; never tool arguments.
+func (h *Handler) logRequest(r *http.Request, me hub.Resident, req jsonrpc.Request) {
+	if !h.Log.Enabled(r.Context(), slog.LevelDebug) {
+		return
+	}
+	attrs := []any{"method", req.Method, "resident", me.Name, "notification", len(req.ID) == 0 || string(req.ID) == "null"}
+	var p struct {
+		ProtocolVersion string          `json:"protocolVersion"`
+		Capabilities    json.RawMessage `json:"capabilities"`
+		ClientInfo      json.RawMessage `json:"clientInfo"`
+		Name            string          `json:"name"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	switch req.Method {
+	case "initialize":
+		attrs = append(attrs, "protocolVersion", p.ProtocolVersion, "capabilities", string(p.Capabilities), "clientInfo", string(p.ClientInfo))
+	case "tools/call", "events/subscribe", "events/poll", "events/unsubscribe":
+		attrs = append(attrs, "name", p.Name)
+	}
+	h.Log.Debug("mcp request", attrs...)
 }
 
 func idOrNull(id json.RawMessage) json.RawMessage {

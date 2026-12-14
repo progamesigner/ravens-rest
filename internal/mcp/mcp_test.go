@@ -155,3 +155,27 @@ func TestEnvelopeValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestDebugLogShowsNegotiationButNotToolArguments(t *testing.T) {
+	handler, token := newHandler(t)
+	var logs strings.Builder
+	handler.Log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}},"clientInfo":{"name":"probe"}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"message_owner","arguments":{"text":"private words"}}}`,
+	} {
+		r := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		handler.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	out := logs.String()
+	for _, want := range []string{"method=initialize", "protocolVersion=2026-07-28", "io.modelcontextprotocol/events", "method=notifications/initialized", "name=message_owner", "resident=agent"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "private words") || strings.Contains(out, token) {
+		t.Fatalf("log leaks arguments or token:\n%s", out)
+	}
+}

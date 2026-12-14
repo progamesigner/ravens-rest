@@ -40,7 +40,7 @@ const usage = `usage:
   ravens connect revoke <grant>
 
 Environment: RAVENS_DATA (default ~/.local/state/ravens), RAVENS_OWNER_URL (default http://127.0.0.1:7842),
-RAVENS_OWNER_TOKEN, RAVENS_PUBLIC_URL.`
+RAVENS_OWNER_TOKEN, RAVENS_PUBLIC_URL, RAVENS_LOG_LEVEL (debug logs each MCP method).`
 
 func dataDir() string {
 	if d := os.Getenv("RAVENS_DATA"); d != "" {
@@ -149,7 +149,11 @@ func serve(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(env("RAVENS_LOG_LEVEL", "info"))); err != nil {
+		return fmt.Errorf("RAVENS_LOG_LEVEL: %w", err)
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	s, err := server.Start(ctx, server.Config{DataDir: dataDir(), PublicAddr: *public, OwnerAddr: *ownerAddr, PublicURL: *publicURL, OwnerToken: os.Getenv("RAVENS_OWNER_TOKEN"), Log: log})
