@@ -12,6 +12,7 @@ type pageData struct {
 	Error     string
 	Info      string
 	Refresh   bool
+	Waiting   bool
 	Request   *Request
 	CSRF      string
 	Residents []hub.Resident
@@ -40,6 +41,7 @@ button.go{background:#1d1d1f;color:#fff;border-color:#1d1d1f}small{color:#666}
 <p>Request code <span class="code">{{.Code}}</span><br><small>Raven's Rest in Herdr shows the same code.</small></p>
 </div>
 {{end}}
+{{if and .Waiting .Request}}<p><a href="/oauth/authorize/approve?request={{.Request.ID}}">Approve here with the owner token</a></p>{{end}}
 {{if and .Request .CSRF}}
 <form method="post" action="/oauth/authorize">
 <input type="hidden" name="request" value="{{.Request.ID}}"><input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -52,7 +54,7 @@ button.go{background:#1d1d1f;color:#fff;border-color:#1d1d1f}small{color:#666}
 <input id="name" name="name" value="{{.Request.ClientName}}" maxlength="60">
 <label for="owner_token">Owner token</label>
 <input id="owner_token" name="owner_token" type="password" autocomplete="current-password">
-<small>From <code>ravens owner-token</code>. Or approve it in Herdr and <a href="/oauth/authorize/continue?request={{.Request.ID}}">continue here</a>.</small><br>
+<small>From <code>ravens owner-token</code>. Or approve it in Herdr or the CLI and <a href="/oauth/authorize/continue?request={{.Request.ID}}">wait for it here</a>.</small><br>
 <button class="go" name="action" value="approve">Approve</button><button name="action" value="deny">Deny</button>
 </form>
 {{end}}

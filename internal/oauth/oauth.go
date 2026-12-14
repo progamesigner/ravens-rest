@@ -69,6 +69,7 @@ type Request struct {
 	issuer       string
 	csrf         string
 	attempts     int
+	grant        string
 	redirect     string
 }
 
@@ -155,6 +156,7 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /oauth/authorize", s.authorize)
 	mux.HandleFunc("POST /oauth/authorize", s.consent)
 	mux.HandleFunc("GET /oauth/authorize/continue", s.continueAuth)
+	mux.HandleFunc("GET /oauth/authorize/approve", s.approveForm)
 	mux.HandleFunc("POST /oauth/token", s.token)
 }
 
@@ -490,7 +492,24 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	s.reqs[req.ID] = req
 	s.mu.Unlock()
 	s.hub.Poke()
-	s.consentPage(w, http.StatusOK, req, "")
+	// A stable address, so reloading or auto-refreshing never opens another request.
+	http.Redirect(w, r, "/oauth/authorize/continue?request="+req.ID, http.StatusSeeOther)
+}
+
+// approveForm asks for the owner token; it does not refresh, so typing is never interrupted.
+func (s *Server) approveForm(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	req := s.reqs[r.URL.Query().Get("request")]
+	var snapshot Request
+	if req != nil {
+		snapshot = *req
+	}
+	s.mu.Unlock()
+	if req == nil || snapshot.Status != "pending" || s.now().After(snapshot.Expires) {
+		s.continueAuth(w, r)
+		return
+	}
+	s.consentPage(w, http.StatusOK, &snapshot, "")
 }
 
 // Pending lists authorizations waiting for the owner.
@@ -543,8 +562,19 @@ func (s *Server) Approve(id, resident, name string) error {
 		}
 		return err
 	}
+	// The browser may continue long after an approval made in Herdr or the CLI.
+	req.Status, req.grant, req.Expires = "approved", grant, s.now().Add(requestTTL)
+	s.hub.Poke()
+	return nil
+}
+
+// targetLocked returns where the browser goes next, issuing the code on the first approved visit.
+func (s *Server) targetLocked(req *Request) string {
+	if req.Status != "approved" || req.redirect != "" {
+		return req.redirect
+	}
 	code := random("rac_", 24)
-	s.codes[hash(code)] = &authCode{grant: grant, clientID: req.ClientID, redirectURI: req.redirectURI, challenge: req.challenge, resource: req.resource, expires: s.now().Add(codeTTL)}
+	s.codes[hash(code)] = &authCode{grant: req.grant, clientID: req.ClientID, redirectURI: req.redirectURI, challenge: req.challenge, resource: req.resource, expires: s.now().Add(codeTTL)}
 	u, _ := url.Parse(req.redirectURI)
 	q := u.Query()
 	q.Set("code", code)
@@ -553,9 +583,8 @@ func (s *Server) Approve(id, resident, name string) error {
 	}
 	q.Set("iss", req.issuer)
 	u.RawQuery = q.Encode()
-	req.Status, req.redirect = "approved", u.String()
-	s.hub.Poke()
-	return nil
+	req.redirect = u.String()
+	return req.redirect
 }
 
 func (s *Server) Deny(id string) error {
@@ -626,8 +655,8 @@ func (s *Server) redirectFor(w http.ResponseWriter, r *http.Request, id string) 
 	s.mu.Lock()
 	req := s.reqs[id]
 	target := ""
-	if req != nil {
-		target = req.redirect
+	if req != nil && !s.now().After(req.Expires) {
+		target = s.targetLocked(req)
 	}
 	s.mu.Unlock()
 	if target == "" {
@@ -655,7 +684,7 @@ func (s *Server) continueAuth(w http.ResponseWriter, r *http.Request) {
 		s.page(w, http.StatusBadRequest, pageData{Title: "Cannot connect", Error: "this request expired; start again from the app"})
 	case snapshot.Status == "pending":
 		s.page(w, http.StatusOK, pageData{Title: "Waiting for the owner", Refresh: true, Request: &snapshot,
-			Info: "Approve this connection in Raven's Rest. This page continues by itself."})
+			Info: "Approve this connection in Herdr or with ravens connect approve. This page continues by itself.", Waiting: true})
 	default:
 		s.redirectFor(w, r, id)
 	}

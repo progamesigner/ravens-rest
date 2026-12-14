@@ -82,11 +82,20 @@ func authorize(t *testing.T, h *harness, clientID, redirect string, p pkce, extr
 	if err != nil {
 		t.Fatal(err)
 	}
+	res.Body.Close()
+	wait, _ := url.Parse(res.Header.Get("Location"))
+	if res.StatusCode != http.StatusSeeOther || wait.Path != "/oauth/authorize/continue" {
+		t.Fatalf("authorize: %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	res, err = noFollow.Get(h.PublicURL + "/oauth/authorize/approve?" + wait.RawQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer res.Body.Close()
 	buf := new(strings.Builder)
 	_, _ = bufCopy(buf, res)
 	if res.StatusCode != 200 {
-		t.Fatalf("authorize: %d %s", res.StatusCode, buf.String())
+		t.Fatalf("owner token form: %d %s", res.StatusCode, buf.String())
 	}
 	if res.Header.Get("X-Frame-Options") != "DENY" {
 		t.Fatal("consent page must not be framable")

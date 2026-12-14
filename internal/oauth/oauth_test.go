@@ -65,7 +65,7 @@ func issueTokens(t *testing.T, s *Server) (url.Values, map[string]string) {
 	if err := s.Approve("request", "", "app"); err != nil {
 		t.Fatal(err)
 	}
-	u, _ := url.Parse(s.reqs["request"].redirect)
+	u, _ := url.Parse(s.targetLocked(s.reqs["request"]))
 	f := url.Values{"grant_type": {"authorization_code"}, "client_id": {reg.ID}, "code": {u.Query().Get("code")}, "code_verifier": {verifier}}
 	w = tokenRequest(s, f)
 	if w.Code != 200 {
