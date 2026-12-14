@@ -179,3 +179,29 @@ func TestDebugLogShowsNegotiationButNotToolArguments(t *testing.T) {
 		t.Fatalf("log leaks arguments or token:\n%s", out)
 	}
 }
+
+// ChatGPT looks for capabilities.events (OpenAI's MCP Events guide); the spec names an extension.
+func TestEventsAdvertisedWhereChatGPTAndTheSpecLook(t *testing.T) {
+	handler, token := newHandler(t)
+	for _, method := range []string{"initialize", "server/discover"} {
+		r := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"`+method+`","params":{"protocolVersion":"2026-07-28"}}`))
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		var res struct {
+			Result struct {
+				Capabilities struct {
+					Events     map[string]any            `json:"events"`
+					Extensions map[string]map[string]any `json:"extensions"`
+				} `json:"capabilities"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+			t.Fatal(method, err, w.Body.String())
+		}
+		c := res.Result.Capabilities
+		if c.Events == nil || c.Extensions["io.modelcontextprotocol/events"] == nil {
+			t.Fatalf("%s capabilities: %s", method, w.Body.String())
+		}
+	}
+}

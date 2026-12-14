@@ -180,7 +180,8 @@ func serverInfo() map[string]any {
 }
 
 func capabilities() map[string]any {
-	return map[string]any{"tools": map[string]any{"listChanged": false}, "extensions": map[string]any{events.Extension: map[string]any{}}}
+	// ChatGPT reads capabilities.events (OpenAI's MCP Events guide); the draft spec names an extension.
+	return map[string]any{"tools": map[string]any{"listChanged": false}, "events": map[string]any{}, "extensions": map[string]any{events.Extension: map[string]any{}}}
 }
 
 func (h *Handler) call(r *http.Request, me hub.Resident, req jsonrpc.Request) (any, *jsonrpc.Error) {
