@@ -63,7 +63,7 @@ test("tables put the most urgent first and the back room last among equals", () 
 });
 
 test("seats keep the hearth clear and fit the stage", () => {
-  for (const [w, h] of [[1000, 600], [900, 500], [640, 460]]) {
+  for (const [w, h] of [[1280, 760], [1000, 600], [900, 600], [640, 560]]) {
     const s = seats(w, h), foot = p => [p.x + FOOT[0], p.x + FOOT[1]];
     assert.equal(s.length, w >= 900 ? 5 : 4);
     for (const p of s) {
@@ -75,6 +75,7 @@ test("seats keep the hearth clear and fit the stage", () => {
       const [l, r] = foot(p);
       assert.ok(r <= w / 2 - 72 || l >= w / 2 + 72, `back table ${l}..${r} leaves the hearth in ${w}`);
     }
+    for (const p of s.filter(p => !p.back)) assert.ok(p.y + 4 >= s[0].y + 236, `front row clears the back plates in ${h}`);
     const front = s.filter(p => !p.back).map(foot);
     for (let i = 1; i < front.length; i++) assert.ok(front[i][0] >= front[i - 1][1], `front tables apart in ${w}`);
   }

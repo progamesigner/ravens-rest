@@ -705,7 +705,7 @@ for name in ('bubble-done', 'bubble-error', 'table', 'letter', 'seal', 'cask', '
 
 
 # ---------- the hall: back wall out of focus, a floor in perspective, hearth and moonlight ----------
-# Logical stage 1000 x 600 (the mod draws it at that size), baked at 2 file px per logical px.
+# Logical stage 1280 x 760 (the mod shows its middle when narrower), baked at 2 file px per logical px.
 
 def mix(a, b, t):
     return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
@@ -716,7 +716,8 @@ def rgb(hexcol):
 
 
 def bake_hall():
-    W, H, S = 1000, 600, 2
+    W, H, S = 1280, 760, 2
+    CX = W // 2
     FW, FH = W * S, H * S
     img = [[(13, 10, 8)] * FW for _ in range(FH)]
 
@@ -735,9 +736,9 @@ def bake_hall():
             for x, c in enumerate(row):
                 if c and 0 <= oy + y < BH and 0 <= ox + x < BW:
                     back[oy + y][ox + x] = tuple(v * dim for v in rgb(c))
-    for ox in (55, 409):
+    for ox in ((CX - 390) // 2, (CX + 318) // 2):
         stamp(ART['window'][0], ox, 30, 1.25)
-    for ox in (131, 345):
+    for ox in ((CX - 238) // 2, (CX + 190) // 2):
         stamp(ART['banner'][0], ox, 20, 1.0)
     stamp(ART['barrel'][0], 10, 113, 1.0)
     stamp(ART['barrel'][0], 30, 116, 1.0)
@@ -775,7 +776,7 @@ def bake_hall():
             acc = [0, 0, 0]
             for per, depth in acc_rows:
                 for dx in (.25, .75):
-                    u = ((x + dx) / S - 500) * per
+                    u = ((x + dx) / S - CX) * per
                     c = rgb(floor[int(depth / 2) % 32][int(u / 2) % 64])
                     for i in range(3):
                         acc[i] += c[i] / 4
@@ -793,15 +794,15 @@ def bake_hall():
         for x in range(FW):
             lx = x / S
             c = img[y][x]
-            g = ((lx - 500) / 420) ** 2 + ((ly - 250) / 300) ** 2
+            g = ((lx - CX) / 420) ** 2 + ((ly - 250) / 300) ** 2
             if g < .49:
                 c = screen(c, (255, 140, 50), .5 * (1 - g / .49))
-            for ang, x0 in ((160, 110), (200, 890)):
+            for ang, x0 in ((160, CX - 390), (200, CX + 390)):
                 t = math.tan(math.radians(ang - 180))
                 off = (lx - x0) + ly * t
                 if 0 < ly and -40 < off < 40:
                     c = screen(c, (120, 160, 255), .14 * (1 - abs(off) / 40) * max(0, 1 - ly / 520))
-            vx, vy = (lx - 500) / 500, (ly - 330) / 330
+            vx, vy = (lx - CX) / CX, (ly - H * .55) / (H * .55)
             r = math.sqrt(vx * vx + vy * vy) / math.sqrt(2)
             if r > .5:
                 c = tuple(v * (1 - .7 * min(1, (r - .5) / .5)) for v in c)

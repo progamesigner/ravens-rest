@@ -109,7 +109,8 @@ export function tables(list) {
 // A table's box is 280 wide; what shows (its shadow and plate) spans 30..250 of it.
 export const FOOT = [30, 250];
 export function seats(width, height) {
-  const w = 280, front = Math.min(340, height - 240), back = Math.min(150, front - 170);
+  // The front row's bubbles start 4 below its top; they stay under the back row's plate (236 down).
+  const w = 280, front = Math.min(420, height - 240), back = Math.max(40, Math.min(170, front - 250));
   const side = Math.max(-FOOT[0], Math.min(Math.round(width * 0.01), Math.round(width / 2 - 76 - FOOT[1])));
   const fronts = (width >= 900 ? [0.2, 0.5, 0.8] : [0.25, 0.75]).map(f => {
     const x = Math.round(width * f - w / 2);
