@@ -212,7 +212,9 @@ export default class RavensRest extends View {
     this.list = list;
     this.byId = new Map(list.map(a => [a.id, a]));
     this.halls = halls(list, machines());
-    if (this.hall === undefined) this.hall = (this.halls.find(h => h.needs) ?? this.halls[0])?.machine ?? null;
+    // Open on the hall where someone needs you, else the fullest one.
+    const busiest = [...this.halls].sort((x, y) => y.needs - x.needs || y.adventurers.length - x.adventurers.length)[0];
+    if (this.hall === undefined) this.hall = busiest?.machine ?? null;
     const hall = this.halls.find(h => h.machine === this.hall) ?? this.halls[0];
     this.current = hall;
     if (this.selected && !this.byId.has(this.selected)) this.selected = null;
@@ -221,7 +223,8 @@ export default class RavensRest extends View {
 
     const width = this.size.width - 32, height = this.size.height - 32;
     const stageW = Math.max(640, Math.min(STAGE_W, width - ASIDE_MIN - 16));
-    const hudH = 196, stageH = Math.max(460, Math.min(STAGE_H, height - 56 - hudH - 32));
+    const stageH = Math.max(460, Math.min(STAGE_H, height - 56 - 196 - 32));
+    const hudH = Math.max(196, height - 56 - stageH - 32); // The panels below take what the stage leaves.
     const root = v_flex().id("root").size_full().p(16).gap(16).bg(C.night).font_family(BODY).text_color(C.ink)
       .track_focus(this.focus).on_key_down((e, cx) => this.keys(e, cx))
       .on_size_change((size, cx) => { this.size = size; cx.notify(); });
