@@ -134,3 +134,40 @@ test("the sheet shows changed files as a tree, forward picks, and an empty cask"
     "Out of mead", "It ran out of mead", "Its 5h cask refills in", "rev", "docs", "Include its last words (1 lines)", "Pick who gets it"])
     assert.ok(words.includes(want), "missing " + want);
 });
+
+test("a large fleet: the first frame says so, the hall arrives a slice at a time, then holds for 3 s", () => {
+  hall();
+  live.terminals = Array.from({ length: 200 }, (_, i) => ({ address: "t" + i, state: "live", status: "idle", program: claude }));
+  live.agents = []; live.panes = [];
+  const queue = [], cx = { notify() {}, timer: { after: (ms, f) => queue.push([ms, f]) } };
+  const v = view();
+  assert.ok(text(v.render(cx)).join("\n").includes("Gathering the adventurers…"));
+  while (queue.length && queue[0][0] < 1000) queue.shift()[1](cx);
+  assert.equal(v.list.length, 200);
+  live.terminals = live.terminals.slice(0, 150);
+  v.render(cx);
+  assert.equal(v.list.length, 200, "kept for 3 s instead of rebuilt every frame");
+});
+
+test("with Herdr's window hidden the hall stops marking seen and stops reading screens and git", async () => {
+  hall();
+  live.checking = false;
+  live.calls = [];
+  let tick;
+  const v = new RavensRest();
+  v.init({}, { focus_handle: () => ({ focus() {} }), timer: { every: (ms, f) => { tick = f; }, after() {} }, spawn() {}, notify() {} });
+  v.render({ notify() {} });
+  v.selected = "t1";
+  v.readAt = 0;
+  live.calls = [];
+  store.set("seen", "1");
+  live.visible = false;
+  for (let i = 0; i < 4; i++) tick({ notify() {} });
+  assert.equal(store.get("seen"), "1");
+  assert.deepEqual(live.calls, []);
+  live.visible = true;
+  tick({ notify() {} });
+  assert.notEqual(store.get("seen"), "1");
+  assert.ok(live.calls.some(c => c[0] === "read"), "reads the open adventurer's screen again");
+  live.checking = true;
+});

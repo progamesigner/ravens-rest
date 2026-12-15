@@ -2,7 +2,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState, Popup, Textarea, TextareaState } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, hc, home, knownAgents, machines, nextCommand, openOverlay, panes, props, readTextFile, run, setBadge, settings, shared, spaces, terminals, window } from "herdr";
-import { CLASS_NAME, FILTERS, MOOD_WORD, accountOf, adventurers, away, board, candidates, collisions, family, halls, inTime, kilo, least, resting, search, seats, spent, stuck, waiting } from "./model.js";
+import { CLASS_NAME, FILTERS, MOOD_WORD, STEP, accountOf, adventurerSteps, away, board, candidates, collisions, family, halls, inTime, kilo, least, resting, search, seats, spent, stuck, waiting } from "./model.js";
 import { Gate, HEIMDALL_CONFIG, OwnEvents, OwnGit, PREVIEW_MOD, Templates, first, launchHandoff, shepherdEvents, shepherdGit, shepherdHandoff, shepherdQuota, shepherdSession, traveler } from "./sources.js";
 import { paragraphs, parseScreen } from "./screen.js";
 import { changeRows } from "./changes.js";
@@ -113,8 +113,10 @@ export default class RavensRest extends View {
     let tick = 0;
     cx.timer.every(1000, cx => {
       tick++;
-      localStorage.setItem("seen", String(Date.now()));
       this.ownEvents.observe(this.list ?? [], Date.now());
+      // With Herdr's window hidden nobody is looking: no "seen", no templates, screens or git.
+      if (!window()?.visible) return;
+      localStorage.setItem("seen", String(Date.now()));
       if (tick % 3 === 0) for (const m of machines()) if (m.layout === "ready") this.templates.load(m.name, hc, cx);
       const a = this.byId?.get(this.selected);
       if (a && Date.now() - (this.readAt ?? 0) > 3000) this.read(a.id, cx);
@@ -454,8 +456,30 @@ export default class RavensRest extends View {
     cx.stop_propagation();
   }
 
+  // The adventurers: built at once for a small fleet; a large one is built a slice per frame
+  // and then kept for 3 s, so the hall never stalls the window.
+  snapshot(cx) {
+    if (this.building || Date.now() < (this.refreshAfter ?? 0)) return this.list;
+    const live = { spaces: spaces(), panes: panes(), terminals: terminals(), agents: agents() };
+    const steps = adventurerSteps(live);
+    if (live.terminals.length < STEP) return steps.next().value;
+    this.building = true;
+    const advance = cx => {
+      const r = steps.next();
+      if (!r.done) return cx.timer.after(8, advance);
+      this.list = r.value;
+      this.building = false;
+      this.refreshAfter = Date.now() + 3000;
+      cx.timer.after(3010, cx => cx.notify());
+      cx.notify();
+    };
+    cx.timer.after(1, advance);
+    return this.list;
+  }
+
   render(cx) {
-    const list = adventurers({ spaces: spaces(), panes: panes(), terminals: terminals(), agents: agents() });
+    const list = this.snapshot(cx);
+    if (!list) return v_flex().size_full().bg(C.night).font_family(BODY).text_color(C.muted).p(16).child("Gathering the adventurers…");
     const now = Date.now();
     this.list = list;
     this.byId = new Map(list.map(a => [a.id, a]));

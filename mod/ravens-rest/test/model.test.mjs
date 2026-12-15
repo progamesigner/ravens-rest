@@ -1,7 +1,7 @@
 // Run: node --test mod/ravens-rest/test/
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FOOT, accountOf, adventurers, away, board, candidates, checkoutOf, classOf, collisions, family, halls, inTime, kilo, least, resting, search, seats, spent, stuck, tables } from "../model.js";
+import { FOOT, STEP, accountOf, adventurerSteps, adventurers, away, board, candidates, checkoutOf, classOf, collisions, family, halls, inTime, kilo, least, resting, search, seats, spent, stuck, tables } from "../model.js";
 
 const claude = { key: "claude", name: "Claude Code", agent: true };
 const codex = { key: "codex", name: "Codex", agent: true };
@@ -168,4 +168,15 @@ test("an empty account turns the latest stop into running out of mead, on the bo
   assert.match(cards[0].text, /5h cask is empty; it refills in 20m/);
   const log = [{ id: "t1", s: "blocked", at: 10 }, { id: "t1", s: "working", at: 20 }, { id: "t1", s: "blocked", at: 30 }];
   assert.deepEqual(away(log, byId, 0, 100, dry).map(r => r.text), ["t1 asks you.", "t1 started working.", "t1 ran out of mead."]);
+});
+
+test("a large fleet builds in slices of STEP terminals and ends with the same adventurers", () => {
+  const terminals = Array.from({ length: 300 }, (_, i) => ({ address: "t" + i, state: i % 7 ? "live" : "finished", status: "idle" }));
+  const live = { spaces: [], panes: [], terminals, agents: [] };
+  const steps = adventurerSteps(live);
+  let pauses = 0, r;
+  while (!(r = steps.next()).done) pauses++;
+  assert.equal(pauses, Math.floor(300 / STEP));
+  assert.deepEqual(r.value, adventurers(live));
+  assert.equal(r.value.length, 300 - Math.ceil(300 / 7));
 });

@@ -23,7 +23,14 @@ export const machineOf = id => (id.includes("/") ? id.slice(0, id.indexOf("/")) 
 export const waiting = a => a.mood === "needs" || a.mood === "hurt";
 
 // Every live terminal as an adventurer, placed in the space its pane or labels (or its parent's) put it in.
-export function adventurers({ spaces, panes, terminals, agents }) {
+export function adventurers(live) {
+  const steps = adventurerSteps(live);
+  for (;;) { const r = steps.next(); if (r.done) return r.value; }
+}
+
+// The same, pausing every STEP terminals, so a large fleet can be built across frames.
+export const STEP = 128;
+export function* adventurerSteps({ spaces, panes, terminals, agents }) {
   const tabs = new Map(spaces.flatMap(space => (space.tabs ?? []).map(tab => [tab.id, { tab, space }])));
   const bySpace = new Map(spaces.map(space => [space.id, space]));
   const byPane = new Map(panes.filter(p => p.terminal).map(p => [p.terminal, p]));
@@ -48,7 +55,9 @@ export function adventurers({ spaces, panes, terminals, agents }) {
     return found ?? {};
   }
   const out = [];
+  let count = 0;
   for (const t of terminals) {
+    if (++count % STEP === 0) yield;
     if (t.state === "finished") continue;
     const { tab, space } = place(t);
     const pane = byPane.get(t.address), agent = byAgent.get(t.address);
