@@ -18,6 +18,8 @@ export function element(kind, arg) {
 }
 export const div = () => element("div");
 export const image = path => element("image", path);
+export const svg = path => element("svg", path);
+export const Popup = { new: () => element("popup") };
 export const h_flex = () => element("h_flex");
 export const v_flex = () => element("v_flex");
 export class View {}

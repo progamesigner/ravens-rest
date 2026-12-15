@@ -56,11 +56,13 @@ test("an open adventurer shows the sheet with its session, git and mead", () => 
   const v = view();
   v.render({ notify() {} });
   v.selected = "t1";
-  v.screen = { id: "t1", message: ["● Tests pass.", "", "Run the full suite?"], question: "Run it?", options: [{ n: "1", label: "Yes", recommended: true }], extras: [], limit: null };
+  v.screen = { id: "t1", message: ["● Tests pass.", "", "Run the full suite?"], question: "Run it?", tabs: [],
+    options: [{ n: "1", label: "Yes", recommended: true, about: "Takes ten minutes" }], extras: [{ n: "2", label: "Chat about this", kind: "chat" }], limit: null };
   v.hover = { id: "t2", x: 300, y: 200 };
   const words = text(v.render({ notify() {} })).join("\n");
-  for (const want of ["lead", "Mage · Claude Code", "Needs you", "Opus", "60% of its context left", "⎇ main", "↑1", "±2 changed", "Mead · Claude: 5h 14%",
-    "Run it?", "Yes  (recommended)", "Send", "Go to terminal", "Click to open"])
+  for (const want of ["lead", "Mage · Claude Code", "Waiting on you", "Opus", "60% of its context left", "⎇ main", "↑1", "2 changed", "Claude", "5h", "14%",
+    "Run it?", "Yes", "Recommended", "Takes ten minutes", "chat about this", "Its party", "rev", "Party (1)", "Forward…", "Send",
+    "Go to terminal", "Peek", "End party", "Click to open · right-click for more"])
     assert.ok(words.includes(want), "missing " + want);
 });
 
@@ -73,4 +75,62 @@ test("without Shepherd or Heimdall the hall still renders and leaves those parts
   assert.ok(!words.includes("At the gate"));
   live.terminals = []; live.agents = []; live.panes = [];
   assert.ok(text(view().render({ notify() {} })).join("\n").includes("The hall is quiet."));
+});
+
+test("filters dim and count; the mead pill lights a cask's drinkers; the help card lists the keys", () => {
+  hall();
+  const v = view();
+  v.render({ notify() {} });
+  let words = text(v.render({ notify() {} })).join("\n");
+  for (const want of ["Needs you · 1", "Working · 1", "Clash · 0", "Hidden · 0", "Find", "Claude", "14%"]) assert.ok(words.includes(want), "missing " + want);
+  v.hall = null;
+  v.filter = "working";
+  v.render({ notify() {} });
+  assert.deepEqual(v.shownTables.map(t => t.space), ["mneme"], "a filter keeps only the tables it touches");
+  v.filter = null;
+  v.account = "c";
+  v.render({ notify() {} });
+  assert.deepEqual(v.shownTables.map(t => t.space), ["hq"], "a lit cask keeps its drinkers' tables");
+  v.account = null;
+  v.filter = "clash";
+  assert.ok(text(v.render({ notify() {} })).join("\n").includes("Nobody here fits this filter."));
+  v.filter = null;
+  v.help = true;
+  words = text(v.render({ notify() {} })).join("\n");
+  for (const want of ["Keys of the hall", "Find an adventurer", "Next or previous waiting"]) assert.ok(words.includes(want), "missing " + want);
+});
+
+test("search finds by name or task; the menu offers what to start at a table", () => {
+  hall();
+  const v = view();
+  v.render({ notify() {} });
+  v.search = { value: () => "rev", set_value() {}, focus() {}, blur() {} };
+  v.searching = true;
+  assert.deepEqual(v.matches().map(a => a.id), ["t2"]);
+  v.hall = null;
+  assert.ok(text(v.render({ notify() {} })).join("\n").includes("rev"));
+  v.searching = false;
+  const a = v.byId.get("t1");
+  v.agentsOn.set(null, [{ key: "claude", name: "Claude Code", installed: true, icon: "c.svg", tint: true, run: ["claude"] }]);
+  v.menu = { key: "adv-t1", a, space: a.space, machine: null, cwd: a.cwd, x: 0, y: 0 };
+  const words = text(v.menuView()).join("\n");
+  for (const want of ["Open sheet", "Go to terminal", "Peek", "New at hq", "Terminal", "Claude Code", "Rename tab…", "End it and its party"])
+    assert.ok(words.includes(want), "missing " + want);
+});
+
+test("the sheet shows changed files as a tree, forward picks, and an empty cask", () => {
+  hall();
+  const v = view();
+  v.render({ notify() {} });
+  v.selected = "t1";
+  v.ownGit.cache.set("t1", { branch: "feat", upstream: null, ahead: 0, behind: 0, dirty: 2, top: "/hq", at: Date.now(),
+    files: [{ path: "src/a.js", mark: "modified", add: 3, del: 1 }, { path: "src/b.js", mark: "deleted" }] });
+  v.showFiles = true;
+  v.mode = "forward";
+  live.shared["shepherd.quota.accounts"][0].windows[0].left = 0;
+  v.screen = { id: "t1", message: ["● Done."], question: null, tabs: [], options: [], extras: [], limit: null };
+  const words = text(v.render({ notify() {} })).join("\n");
+  for (const want of ["⎇ feat", "not pushed", "2 changed ▴", "Changed files", "src/", "a.js", "+3", "−1", "b.js",
+    "Out of mead", "It ran out of mead", "Its 5h cask refills in", "rev", "docs", "Include its last words (1 lines)", "Pick who gets it"])
+    assert.ok(words.includes(want), "missing " + want);
 });

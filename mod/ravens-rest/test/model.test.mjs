@@ -1,7 +1,7 @@
 // Run: node --test mod/ravens-rest/test/
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FOOT, adventurers, away, board, classOf, halls, seats, tables } from "../model.js";
+import { FOOT, accountOf, adventurers, away, board, candidates, checkoutOf, classOf, collisions, family, halls, inTime, kilo, least, resting, search, seats, spent, stuck, tables } from "../model.js";
 
 const claude = { key: "claude", name: "Claude Code", agent: true };
 const codex = { key: "codex", name: "Codex", agent: true };
@@ -106,4 +106,66 @@ test("away folds working and done back and forth into one row per adventurer", (
     { id: "t2", s: "blocked", at: 25 }, { id: "t9", s: "done", at: 26 }, { id: "t2", s: "done", at: 5 },
   ];
   assert.deepEqual(away(log, byId, 8, 50).map(r => r.text), ["rev asks you.", "lead worked 2 times and finished."]);
+});
+
+const adv = (id, o = {}) => ({ id, name: id, machine: null, space: null, parent: null, mood: "idle", since: 0, cwd: "", program: { agent: true }, activity: "", ...o });
+
+test("two working in one checkout clash; a worktree is its own checkout", () => {
+  const list = [adv("a", { mood: "working", cwd: "/r" }), adv("b", { mood: "working", cwd: "/r" }), adv("c", { mood: "idle", cwd: "/r" }),
+    adv("d", { mood: "working", cwd: "/r/.worktrees/x/src" }), adv("e", { mood: "working", cwd: "/r/.worktrees/y" }),
+    adv("f", { mood: "working", cwd: "/r", machine: "vps" })];
+  assert.deepEqual([...collisions(list)].sort(), ["a", "b"]);
+  assert.equal(checkoutOf(list[3]), ":/r/.worktrees/x");
+  assert.equal(checkoutOf(adv("g")), null);
+});
+
+test("sub-agents on any depth, depth first, and a loop ends", () => {
+  const list = [adv("p"), adv("k1", { parent: "p" }), adv("g1", { parent: "k1" }), adv("k2", { parent: "p" }), adv("x", { parent: "x" })];
+  assert.deepEqual(family(list[0], list).map(f => f.a.id + f.depth), ["k11", "g12", "k21"]);
+  assert.deepEqual(family(list[4], list), []);
+});
+
+test("stuck after 45 minutes of work, resting after 30 idle", () => {
+  const now = 10 * 3600000;
+  assert.ok(stuck(adv("a", { mood: "working", since: now - 46 * 60000 }), now));
+  assert.ok(!stuck(adv("a", { mood: "working", since: now - 44 * 60000 }), now));
+  assert.ok(resting(adv("a", { since: now - 31 * 60000 }), now));
+  assert.ok(!resting(adv("a", { mood: "needs", since: 0 }), now));
+});
+
+test("search: every word must fit; names starting with the first word come first", () => {
+  const list = [adv("api-review", { since: 1, space: { name: "hq" } }), adv("docs", { since: 5, activity: "review the api" }), adv("lead", { machine: "vps" })];
+  assert.deepEqual(search(list, "review").map(a => a.id), ["docs", "api-review"], "activity counts; the latest change first");
+  assert.deepEqual(search(list, "api").map(a => a.id), ["api-review", "docs"], "a name starting with the word first");
+  assert.deepEqual(search(list, "api hq").map(a => a.id), ["api-review"], "every word must fit");
+  assert.deepEqual(search(list, "vps").map(a => a.id), ["lead"]);
+  assert.deepEqual(search(list, "  "), []);
+});
+
+test("forward candidates: agents only, its space first, then its machine", () => {
+  const me = adv("me", { space: { id: "s1" } });
+  const list = [me, adv("far", { machine: "vps", since: 9 }), adv("box", { since: 8 }), adv("mate", { space: { id: "s1" }, since: 1 }), adv("sh", { program: null })];
+  assert.deepEqual(candidates(list, me, "").map(a => a.id), ["mate", "box", "far"]);
+  assert.deepEqual(candidates(list, me, "fa").map(a => a.id), ["far"]);
+});
+
+test("mead: least left, an empty cask and when it refills", () => {
+  const now = 0, acct = { users: ["t1"], windows: [{ label: "5h", left: 0, resets: 90 * 60000 }, { label: "week", left: 40 }, { label: "x", left: null }] };
+  assert.equal(least(acct), 0);
+  assert.deepEqual(spent(acct, now), { label: "5h", resets: "1h 30m" });
+  assert.equal(spent({ windows: [{ left: 3 }] }, now), null);
+  assert.equal(accountOf([acct], "t1"), acct);
+  assert.equal(accountOf([acct], "t2"), null);
+  assert.equal(inTime(3 * 86400000, 0), "3d");
+  assert.deepEqual([kilo(999), kilo(412300), kilo(1e6), kilo(1.5e6)], ["999", "412k", "1M", "1.5M"]);
+});
+
+test("an empty account turns the latest stop into running out of mead, on the board and in the away list", () => {
+  const a = adv("t1", { mood: "needs", since: 50 }), byId = new Map([["t1", a]]);
+  const dry = x => x.id === "t1" ? { label: "5h", resets: "20m" } : null;
+  const cards = board([a], null, dry);
+  assert.equal(cards[0].plain, "Out of mead");
+  assert.match(cards[0].text, /5h cask is empty; it refills in 20m/);
+  const log = [{ id: "t1", s: "blocked", at: 10 }, { id: "t1", s: "working", at: 20 }, { id: "t1", s: "blocked", at: 30 }];
+  assert.deepEqual(away(log, byId, 0, 100, dry).map(r => r.text), ["t1 asks you.", "t1 started working.", "t1 ran out of mead."]);
 });

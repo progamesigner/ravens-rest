@@ -19,7 +19,7 @@ const json = raw => {
 export const shepherdSession = a => {
   const s = json(a.labels?.["shepherd.session"]);
   return s && { model: s.model ?? null, effort: s.effort ?? null, fast: s.fast === true,
-    left: Number.isFinite(s.ctx) ? 100 - s.ctx : null, tokens: s.tokens ?? null, size: s.size ?? null };
+    left: Number.isFinite(s.ctx) ? 100 - s.ctx : null, tokens: s.tokens ?? null, size: s.size ?? null, pr: s.pr?.n ? s.pr : null };
 };
 
 // Quota accounts (shepherd-quota): what each window has left, and which terminals draw on it.
@@ -69,30 +69,79 @@ export const shepherdHandoff = (a, byId) => {
 export const launchHandoff = (a, byId) =>
   a.launched && byId.has(a.parent) && Number.isFinite(a.created) ? { from: a.parent, to: a.id, title: "Launch task", at: a.created } : null;
 
-// A space's checkout: Shepherd's sidebar shares it; the hall can ask git itself for the one you open.
+// A space's checkout in short (ahead, behind, changed), for its table's plate: only Shepherd's sidebar shares it.
 export const shepherdGit = shared => spaceId => (spaceId ? shared("shepherd.spaces.git")?.[spaceId] ?? null : null);
+
+// The open adventurer's checkout, asked of git on its machine: branch, upstream, and each changed file with its lines.
 export class OwnGit {
-  constructor() { this.cache = new Map(); }
-  read(a) { return this.cache.get(a.machine + ":" + a.cwd) ?? null; }
+  constructor() { this.cache = new Map(); this.busy = false; }
+  read(a) { return a ? this.cache.get(a.id) ?? null : null; }
+  age(a) { return Date.now() - (this.cache.get(a.id)?.at ?? 0); }
   async refresh(a, exec) {
-    if (!a.cwd) return;
-    const r = await exec("git", ["status", "--porcelain=v2", "--branch"], { cwd: a.cwd, on: a.machine ?? undefined, timeout: 10000 }).catch(() => null);
-    if (!r || r.code !== 0) return;
-    this.cache.set(a.machine + ":" + a.cwd, parseStatus(r.stdout));
+    if (!a?.cwd || this.busy) return;
+    this.busy = true;
+    const where = { cwd: a.cwd, on: a.machine ?? undefined, timeout: 8000 };
+    const git = args => exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args], where).catch(() => null);
+    try {
+      const r = await git(["status", "--porcelain=v2", "--branch"]);
+      if (!r || r.code !== 0) return;
+      const info = { ...parseStatus(r.stdout), at: Date.now() };
+      info.top = (await git(["rev-parse", "--show-toplevel"]))?.stdout.trim() ?? "";
+      // Lines added and removed against the last commit; untracked files have none.
+      const n = info.dirty ? await git(["diff", "--numstat", "HEAD"]) : null;
+      const counts = new Map((n?.code === 0 ? n.stdout : "").split("\n").map(l => l.split("\t")).filter(x => x.length >= 3)
+        .map(([add, del, ...p]) => [p.join("\t"), { add: Number(add), del: Number(del) }]));
+      for (const f of info.files) Object.assign(f, counts.get(f.path) ?? {});
+      this.cache.set(a.id, info);
+    } finally { this.busy = false; }
   }
 }
 export function parseStatus(text) {
-  const info = { branch: null, ahead: 0, behind: 0, dirty: 0 };
+  const info = { branch: null, upstream: null, ahead: 0, behind: 0, dirty: 0, files: [] };
   for (const line of String(text).split("\n")) {
     if (line.startsWith("# branch.head ")) info.branch = line.slice(14);
+    else if (line.startsWith("# branch.upstream ")) info.upstream = line.slice(18);
     else if (line.startsWith("# branch.ab ")) {
       const [a, b] = line.slice(12).split(" ");
       info.ahead = Math.abs(parseInt(a, 10)) || 0;
       info.behind = Math.abs(parseInt(b, 10)) || 0;
-    } else if (line && !line.startsWith("#")) info.dirty++;
+    } else if (line && !line.startsWith("#")) {
+      info.dirty++;
+      const f = changedFile(line);
+      if (f) info.files.push(f);
+    }
   }
   return info;
 }
+// One `git status --porcelain=v2` entry: its path and what happened to it.
+export function changedFile(line) {
+  const f = line.split(" "), kind = f[0];
+  const path = kind === "?" ? line.slice(2) : kind === "1" ? f.slice(8).join(" ")
+    : kind === "2" ? f.slice(9).join(" ").split("\t")[0] : kind === "u" ? f.slice(10).join(" ") : null;
+  if (!path) return null;
+  const xy = f[1] ?? "";
+  return { path, mark: kind === "?" ? "new" : kind === "u" ? "conflict" : kind === "2" ? "renamed"
+    : xy.includes("D") ? "deleted" : xy.includes("A") ? "added" : "modified" };
+}
+
+// herdr-core templates on each machine; a new sub-agent starts from one on its parent's machine.
+export class Templates {
+  constructor() { this.byMachine = new Map(); }
+  get(machine) { return this.byMachine.get(machine ?? null) ?? []; }
+  async load(machine, hc, cx) {
+    const key = machine ?? null;
+    if (this.byMachine.has(key)) return;
+    this.byMachine.set(key, []);
+    try {
+      const r = await hc([...(key ? ["exec", "--on", key, "hc"] : []), "templates", "--json"]);
+      this.byMachine.set(key, JSON.parse(r.stdout).templates.map(x => ({ name: x.name, about: x.description ?? "" })));
+      cx.notify();
+    } catch { cx.timer.after(60000, () => this.byMachine.delete(key)); } // Not reachable now: try again later.
+  }
+}
+
+// A changed file opens in Shepherd's preview when that mod is installed; otherwise the list only shows.
+export const PREVIEW_MOD = "shepherd-preview";
 
 // Heimdall's owner API: the travelers at the gate and what they ask of you. Without its owner.json, no gate.
 export const HEIMDALL_CONFIG = "/.config/heimdall/owner.json";

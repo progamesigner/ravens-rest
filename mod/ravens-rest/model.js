@@ -120,7 +120,8 @@ export function seats(width, height) {
 }
 
 // The quest board: the guild's writs and petitions first, then what adventurers ask, then their reports.
-export function board(list, gate) {
+// `dry` gives an adventurer's empty account, if that is why it stopped.
+export function board(list, gate, dry = () => null) {
   const cards = [];
   for (const n of gate?.needsYou ?? []) {
     const from = gate.residentNames?.[n.from] ?? n.from;
@@ -132,7 +133,9 @@ export function board(list, gate) {
   }
   for (const a of list) {
     const where = a.space?.name ? " · " + a.space.name : "";
-    if (a.mood === "needs") cards.push({ key: "a-" + a.id, kind: "Petition", plain: "Question", text: a.activity || "Waiting for your answer.", from: "From " + a.name + where, at: a.since, adventurer: a.id });
+    const out = waiting(a) && dry(a);
+    if (out) cards.push({ key: "a-" + a.id, kind: "Petition", plain: "Out of mead", text: "Its " + out.label + " cask is empty" + (out.resets ? "; it refills in " + out.resets : "") + ".", from: "From " + a.name + where, at: a.since, adventurer: a.id });
+    else if (a.mood === "needs") cards.push({ key: "a-" + a.id, kind: "Petition", plain: "Question", text: a.activity || "Waiting for your answer.", from: "From " + a.name + where, at: a.since, adventurer: a.id });
     else if (a.mood === "hurt") cards.push({ key: "a-" + a.id, kind: "Petition", plain: "Hurt, needs a look", text: a.activity || "Stopped with an error.", from: "From " + a.name + where, at: a.since, adventurer: a.id });
     else if (a.mood === "done") cards.push({ key: "a-" + a.id, kind: "Report", plain: "Waiting for your review", text: a.activity || "Finished.", from: "From " + a.name + where, at: a.since, adventurer: a.id });
   }
@@ -141,10 +144,14 @@ export function board(list, gate) {
 }
 
 // While you were away: each change since the last look, oldest first; working and done back and forth is one row.
-export function away(log, byId, from, to) {
+// An empty account (`dry`) explains only an adventurer's latest stop.
+export function away(log, byId, from, to, dry = () => false) {
   const what = s => s === "working" ? "started working" : s === "done" ? "finished" : s === "blocked" ? "asks you" : s === "error" ? "is hurt" : null;
   const rows = [], open = new Map();
-  for (const e of log.filter(e => e.at > from && e.at <= to && byId.has(e.id) && what(e.s)).sort((a, b) => a.at - b.at)) {
+  const seen = log.filter(e => e.at > from && e.at <= to && byId.has(e.id) && what(e.s)).sort((a, b) => a.at - b.at);
+  const last = new Map(seen.map(e => [e.id, e]));
+  const say = e => (e.s === "blocked" || e.s === "error") && last.get(e.id) === e && dry(byId.get(e.id)) ? "ran out of mead" : what(e.s);
+  for (const e of seen) {
     const busy = e.s === "working" || e.s === "done", row = open.get(e.id);
     if (busy && row) { row.end = e; row.runs += e.s === "working" ? 1 : 0; continue; }
     const next = { id: e.id, end: e, runs: e.s === "working" ? 1 : 0 };
@@ -153,6 +160,82 @@ export function away(log, byId, from, to) {
   }
   return rows.sort((a, b) => a.end.at - b.end.at).slice(-30).map(r => ({
     id: r.id, at: r.end.at, s: r.end.s,
-    text: byId.get(r.id).name + " " + (r.runs < 2 ? what(r.end.s) : "worked " + r.runs + " times and " + (r.end.s === "done" ? "finished" : "is working")) + ".",
+    text: byId.get(r.id).name + " " + (r.runs < 2 ? say(r.end) : "worked " + r.runs + " times and " + (r.end.s === "done" ? "finished" : "is working")) + ".",
   }));
 }
+
+// Working this long without a change is worth a look; idle this long, alone, it only needs to show it is there.
+export const STUCK_MS = 45 * 60000, REST_MS = 30 * 60000;
+export const stuck = (a, now) => a.mood === "working" && Number.isFinite(a.since) && now - a.since > STUCK_MS;
+export const resting = (a, now) => a.mood === "idle" && Number.isFinite(a.since) && now - a.since > REST_MS;
+
+// Agents in the same folder share one checkout; two working there can overwrite each other.
+export function checkoutOf(a) {
+  const tree = a.cwd.match(/^(.*?\/\.worktrees\/[^/]+)/) ?? a.cwd.match(/^(.*?\/\.herdr\/worktrees\/[^/]+\/[^/]+)/);
+  return a.cwd ? (a.machine ?? "") + ":" + (tree ? tree[1] : a.cwd) : null;
+}
+export function collisions(list) {
+  const working = new Map();
+  for (const a of list) if (a.mood === "working" && checkoutOf(a)) {
+    const key = checkoutOf(a);
+    working.set(key, [...(working.get(key) ?? []), a.id]);
+  }
+  return new Set([...working.values()].filter(ids => ids.length > 1).flat());
+}
+
+// Its sub-agents on any depth, depth first, with how deep each sits.
+export function family(a, list, depth = 1, seen = new Set([a.id])) {
+  const out = [];
+  for (const k of list) if (k.parent === a.id && !seen.has(k.id)) {
+    seen.add(k.id);
+    out.push({ a: k, depth }, ...family(k, list, depth + 1, seen));
+  }
+  return out;
+}
+
+// The header's filters; a filter dims everyone else and keeps only the tables it touches.
+export const FILTERS = [
+  { id: "wait", label: "Needs you", test: a => waiting(a) },
+  { id: "working", label: "Working", test: a => a.mood === "working" },
+  { id: "clash", label: "Clash", test: (a, clash) => clash.has(a.id) },
+  { id: "hidden", label: "Hidden", test: a => !a.space },
+];
+
+// Whether every typed word is in its name, space or machine (with `all`, its program and activity too).
+const fits = (a, words, all) => {
+  const hay = [a.name, a.space?.name, a.machine ?? "This computer", all && a.program?.name, all && a.activity].join(" ").toLowerCase();
+  return words.every(w => hay.includes(w));
+};
+const wordsOf = text => String(text).trim().toLowerCase().split(/\s+/).filter(Boolean);
+
+// What `/` finds: names starting with the first word first, then the most recently changed.
+export function search(list, text) {
+  const words = wordsOf(text);
+  if (!words.length) return [];
+  const first = a => String(a.name).toLowerCase().startsWith(words[0]) ? 0 : 1;
+  return list.filter(a => fits(a, words, true)).sort((x, y) => first(x) - first(y) || (y.since ?? 0) - (x.since ?? 0)).slice(0, 8);
+}
+
+// Who the open adventurer's words can go to: agents matching the search, its space first, then its machine.
+export function candidates(list, a, text) {
+  const words = wordsOf(text);
+  const near = x => x.space?.id && x.space.id === a.space?.id ? 0 : x.machine === a.machine ? 1 : 2;
+  return list.filter(x => x.id !== a.id && x.program?.agent && fits(x, words))
+    .sort((x, y) => near(x) - near(y) || (y.since ?? 0) - (x.since ?? 0)).slice(0, 6);
+}
+
+// Mead: what an account has least of, its dry window, and time until a moment, the way the hall says them.
+export const least = acct => acct.windows.reduce((m, w) => (w.left === null ? m : Math.min(m ?? 101, w.left)), null);
+export function inTime(ms, now) {
+  if (!ms) return "";
+  const m = Math.max(0, Math.round((ms - now) / 60000));
+  return m < 60 ? m + "m" : m < 48 * 60 ? Math.floor(m / 60) + "h " + (m % 60) + "m" : Math.round(m / 1440) + "d";
+}
+export function spent(acct, now) {
+  const w = acct?.windows.filter(w => w.left === 0).sort((x, y) => (y.resets ?? 0) - (x.resets ?? 0))[0];
+  return w ? { label: w.label, resets: inTime(w.resets, now) } : null;
+}
+export const accountOf = (accounts, id) => accounts?.find(acct => Array.isArray(acct?.users) && acct.users.includes(id)) ?? null;
+
+// Token counts the way the agents print them: 412k, 1M.
+export const kilo = n => n >= 1e6 ? +(n / 1e6).toFixed(n % 1e6 ? 1 : 0) + "M" : n >= 1000 ? Math.round(n / 1000) + "k" : String(Math.max(0, n));

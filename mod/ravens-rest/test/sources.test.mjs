@@ -1,7 +1,7 @@
 // Run: node --test mod/ravens-rest/test/
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { OwnEvents, first, launchHandoff, parseStatus, shepherdEvents, shepherdGit, shepherdHandoff, shepherdQuota, shepherdSession, traveler } from "../sources.js";
+import { OwnEvents, Templates, first, launchHandoff, parseStatus, shepherdEvents, shepherdGit, shepherdHandoff, shepherdQuota, shepherdSession, traveler } from "../sources.js";
 
 test("the first source with an answer wins; none means leave it out", () => {
   const f = first(() => null, () => undefined, x => x * 2, () => 9);
@@ -22,7 +22,7 @@ test("Shepherd's shared data counts only when it is there", () => {
 
 test("session labels: context used becomes context left; bad JSON is no session", () => {
   assert.deepEqual(shepherdSession({ labels: { "shepherd.session": JSON.stringify({ model: "Opus", ctx: 30, fast: true }) } }),
-    { model: "Opus", effort: null, fast: true, left: 70, tokens: null, size: null });
+    { model: "Opus", effort: null, fast: true, left: 70, tokens: null, size: null, pr: null });
   assert.equal(shepherdSession({ labels: { "shepherd.session": "{oops" } }), null);
   assert.equal(shepherdSession({ labels: {} }), null);
 });
@@ -51,8 +51,13 @@ test("the hall's own log records each change once and keeps three days", () => {
 });
 
 test("git status v2: branch, ahead, behind and changed files", () => {
-  assert.deepEqual(parseStatus("# branch.oid abc\n# branch.head main\n# branch.ab +2 -1\n1 .M N... a b c d e f x.js\n? new.txt\n"),
-    { branch: "main", ahead: 2, behind: 1, dirty: 2 });
+  const s = "# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -1\n"
+    + "1 .M N... 100644 100644 100644 h1 h2 src/my file.js\n1 D. N... 100644 000000 000000 h1 h2 old.js\n"
+    + "2 R. N... 100644 100644 100644 h1 h2 R100 new.js\tmoved.js\nu UU N... 1 2 3 4 h1 h2 h3 both.js\n? notes.txt\n";
+  assert.deepEqual(parseStatus(s), { branch: "main", upstream: "origin/main", ahead: 2, behind: 1, dirty: 5, files: [
+    { path: "src/my file.js", mark: "modified" }, { path: "old.js", mark: "deleted" }, { path: "new.js", mark: "renamed" },
+    { path: "both.js", mark: "conflict" }, { path: "notes.txt", mark: "new" }] });
+  assert.equal(parseStatus("# branch.head dev\n").upstream, null, "never pushed");
 });
 
 test("travelers: a failed wake keeps them out, events need a subscription", () => {
@@ -63,4 +68,17 @@ test("travelers: a failed wake keeps them out, events need a subscription", () =
   assert.equal(traveler({ kind: "meta", unacked: 2 }, now).state, "2 letters waiting");
   assert.equal(traveler({ kind: "meta", lastSeenAt: "2026-12-15T08:00:00Z" }, now).state, "Seen 2h ago");
   assert.equal(traveler({ kind: "x" }, now).vendor, "x");
+});
+
+test("templates load once per machine, through hc exec on another machine", async () => {
+  const calls = [], t = new Templates(), cx = { notify() {}, timer: { after() {} } };
+  const hc = async args => { calls.push(args); return { code: 0, stdout: JSON.stringify({ templates: [{ name: "review", description: "Reviews a PR" }] }) }; };
+  await t.load(null, hc, cx); await t.load(null, hc, cx); await t.load("vps", hc, cx);
+  assert.deepEqual(calls, [["templates", "--json"], ["exec", "--on", "vps", "hc", "templates", "--json"]]);
+  assert.deepEqual(t.get("vps"), [{ name: "review", about: "Reviews a PR" }]);
+  const bad = new Templates();
+  let retry = null;
+  await bad.load("gone", async () => { throw new Error("unreachable"); }, { notify() {}, timer: { after: (ms, f) => { retry = ms; f(); } } });
+  assert.equal(retry, 60000);
+  assert.deepEqual(bad.get("gone"), [], "an unreachable machine has no templates and is asked again later");
 });
