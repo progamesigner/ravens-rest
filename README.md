@@ -66,3 +66,11 @@ Text uses Atkinson Hyperlegible Next and Cinzel, both under the SIL Open Font Li
 ```sh
 node --test mod/ravens-rest/test/*.test.mjs
 ```
+
+## Licensing
+
+The [MIT License](LICENSE) covers the code, including `tools/art.py`.
+
+The PNG and GIF artwork in `mod/ravens-rest/art/` is available under [CC BY-SA 4.0](mod/ravens-rest/art/LICENSE). See [Attribution](mod/ravens-rest/art/ATTRIBUTION.md) for credit and reuse terms.
+
+The fonts retain their [SIL Open Font Licenses](mod/ravens-rest/fonts/).
