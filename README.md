@@ -74,3 +74,15 @@ The [MIT License](LICENSE) covers the code, including `tools/art.py`.
 The PNG and GIF artwork in `mod/ravens-rest/art/` is available under [CC BY-SA 4.0](mod/ravens-rest/art/LICENSE). See [Attribution](mod/ravens-rest/art/ATTRIBUTION.md) for credit and reuse terms.
 
 The fonts retain their [SIL Open Font Licenses](mod/ravens-rest/fonts/).
+
+## Releases
+
+Set the product version in `VERSION` (without the `v` prefix), then merge the change to `main`.
+Checks test and package pull requests and pushes to `main`. After the same commit
+has passed the `main` push checks, push its matching `v<version>` tag to create a
+GitHub Release automatically. Deleted tags and commits without successful `main`
+checks cannot release. Prerelease versions create prereleases.
+
+Release reruns compare published assets with the rebuilt package and fail if they
+differ. Draft assets can be replaced before publication. Packages are attached to
+GitHub Releases; this workflow does not publish to external package registries.
